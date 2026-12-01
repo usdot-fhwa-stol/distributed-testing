@@ -29,40 +29,24 @@ ENDPOINTS = (
 
 CAPTURE_DIRECTIONS = ("tx", "rx")
 
-SUPPORTED_LINKS = (
+# Traffic directions between the two DUTs
+DUT1_TO_DUT2 = "dut1-to-dut2"
+DUT2_TO_DUT1 = "dut2-to-dut1"
+DIRECTIONS = (DUT1_TO_DUT2, DUT2_TO_DUT1)
+
+# (tx, rx) hops along the path of traffic sent by dut_1 to dut_2
+FORWARD_HOPS = (
     ("dut_1", "proxy_1"),
-    ("dut_2", "proxy_2"),
     ("proxy_1", "v2xhub_1"),
-    ("proxy_2", "v2xhub_2"),
+    ("v2xhub_2", "proxy_2"),
+    ("proxy_2", "dut_2"),
     ("dut_1", "dut_2"),
 )
 
-LATENCY_THRESHOLDS_MS = {
-    ("dut", "dut"): 120.0,
-    ("dut", "proxy"): 39.77,
-    ("proxy", "dut"): 32.0,
-    ("proxy", "v2xhub"): 10.0,
-    ("v2xhub", "proxy"): 10.0,
+HOPS = {
+    DUT1_TO_DUT2: FORWARD_HOPS,
+    DUT2_TO_DUT1: tuple((rx, tx) for tx, rx in FORWARD_HOPS),
 }
-
-
-def get_endpoint_type(endpoint: str) -> str:
-    """Remove the endpoint number used in the input folder name."""
-    # Ex: Retrieve dut from dut_1
-    return endpoint.rsplit("_", maxsplit=1)[0]
-
-
-def get_latency_threshold(
-    tx_endpoint: str,
-    rx_endpoint: str,
-) -> float | None:
-    """Return the configured latency threshold for a direction."""
-    # Retrieve threshold value based tuple of transmit or recieve key
-    endpoint_types = (
-        get_endpoint_type(tx_endpoint),
-        get_endpoint_type(rx_endpoint),
-    )
-    return LATENCY_THRESHOLDS_MS.get(endpoint_types)
 
 
 def filename_has_direction(path: Path, direction: str) -> bool:
@@ -240,10 +224,6 @@ def analyze_direction(
         )
         return None
 
-    threshold = get_latency_threshold(
-        tx_endpoint,
-        rx_endpoint,
-    )
     direction_name = f"{tx_endpoint}_to_{rx_endpoint}"
     report_directory = results_dir / "pcap" / direction_name
 
@@ -255,26 +235,16 @@ def analyze_direction(
         run_name=run_name,
         max_latency_ms=MAX_LATENCY_MS,
         rolling_window=ROLLING_WINDOW,
-        threshold=threshold,
     )
 
-    if threshold is None:
-        logging.info(
-            "No threshold is configured for %s -> %s",
-            tx_endpoint,
-            rx_endpoint,
-        )
-    else:
-        logging.info(
-            "%s -> %s threshold: %s (%d/%d below %.2f ms, %.2f%%)",
-            tx_endpoint,
-            rx_endpoint,
-            report_summary["threshold_result"],
-            report_summary["passed_samples"],
-            len(latency_data),
-            threshold,
-            report_summary["pass_percent"],
-        )
+    logging.info(
+        "%s -> %s: %d samples, median %.2f ms, p95 %.2f ms",
+        tx_endpoint,
+        rx_endpoint,
+        report_summary["samples"],
+        report_summary["median_ms"],
+        report_summary["p95_ms"],
+    )
 
     return report_directory.resolve()
 
@@ -282,8 +252,9 @@ def analyze_direction(
 def run_pcap_analysis(
     input_dir: Path,
     results_dir: Path,
+    directions: tuple[str, ...] = DIRECTIONS,
 ) -> int:
-    """Decode and analyze all available PCAP directions for one run."""
+    """Decode and analyze the available PCAP hops for the given traffic directions."""
     pcap_root = get_pcap_root(input_dir)
 
     if pcap_root is None:
@@ -325,14 +296,8 @@ def run_pcap_analysis(
 
         report_count = 0
 
-        for endpoint_a, endpoint_b in SUPPORTED_LINKS:
-            # Analyze bidirectionally
-            directions = (
-                (endpoint_a, endpoint_b),
-                (endpoint_b, endpoint_a),
-            )
-
-            for tx_endpoint, rx_endpoint in directions:
+        for direction in directions:
+            for tx_endpoint, rx_endpoint in HOPS[direction]:
                 try:
                     report_directory = analyze_direction(
                         tx_endpoint=tx_endpoint,

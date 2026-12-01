@@ -1,4 +1,4 @@
-"""Extract and plot the GPS positions of DUT 1 BSMs as received by DUT 2."""
+"""Extract and plot the GPS positions of one DUT's BSMs as received by the other DUT."""
 
 import argparse
 import logging
@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 from j2735_202409 import MessageFrame
 
-from analysis_pcap import get_pcap_root, get_pcaps
+from analysis_pcap import DIRECTIONS, DUT1_TO_DUT2, DUT2_TO_DUT1, get_pcap_root, get_pcaps
 from analysis_spdu_chain import load_signed_spdus
 from pcap_frames import parse_frame, read_pcap
 from plots_and_summaries import plot_bsm_track
@@ -17,10 +17,14 @@ from plots_and_summaries import plot_bsm_track
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from e2e_utils.spdu_utils import locate_spdu, signature_key, spdu_bytes, unsecured_payload  # noqa: E402
 
-SENDER_CAPTURE = "dut_1_tx"
-CAPTURE = "dut_2_rx"
-OUTPUT_SUBDIR = Path("pcap") / "dut_2_bsm_gps"
-PLOT_TITLE = "GPS trajectory in BSM received by DUT2"
+# direction -> (sender capture, receiver capture, output subdirectory, plot title)
+BSM_ROUTES = {
+    DUT1_TO_DUT2: ("dut_1_tx", "dut_2_rx", Path("pcap") / "dut_2_bsm_gps",
+                   "GPS trajectory in BSM received by DUT2"),
+    DUT2_TO_DUT1: ("dut_2_tx", "dut_1_rx", Path("pcap") / "dut_1_bsm_gps",
+                   "GPS trajectory in BSM received by DUT1"),
+}
+PLOT_TITLE = BSM_ROUTES[DUT1_TO_DUT2][3]
 BSM_MESSAGE_ID = 20
 
 # J2735 units and "unavailable" sentinels
@@ -182,27 +186,39 @@ def analyze_capture(
     return bsms
 
 
-def run_bsm_gps_analysis(input_dir: Path, results_dir: Path) -> int:
-    """Plot the positions of the BSMs sent by DUT 1 and received by DUT 2 for one run.
+def run_bsm_gps_analysis(
+    input_dir: Path,
+    results_dir: Path,
+    directions: tuple[str, ...] = DIRECTIONS,
+) -> int:
+    """Plot the positions of the BSMs one DUT sent and the other received, for each direction.
 
     Returns:
-        0 on success or when the run lacks the DUT 1 or DUT 2 capture, 1 on error.
+        0 on success or when the run lacks the needed captures, 1 on error.
     """
     pcap_root = get_pcap_root(input_dir)
     if pcap_root is None:
         return 0
     try:
         captures = get_pcaps(pcap_root)
-        if SENDER_CAPTURE not in captures or CAPTURE not in captures:
-            logging.info("Skipping BSM GPS analysis: need %s and %s captures", SENDER_CAPTURE, CAPTURE)
-            return 0
-        analyze_capture(captures[CAPTURE], results_dir / OUTPUT_SUBDIR,
-                        title=PLOT_TITLE,
-                        signatures=sent_signatures(captures[SENDER_CAPTURE]))
-        return 0
     except Exception:
         logging.exception("BSM GPS analysis failed for run %s", input_dir.name)
         return 1
+
+    analysis_failed = False
+    for direction in directions:
+        sender, receiver, output_subdir, title = BSM_ROUTES[direction]
+        if sender not in captures or receiver not in captures:
+            logging.info("Skipping BSM GPS analysis: need %s and %s captures", sender, receiver)
+            continue
+        try:
+            analyze_capture(captures[receiver], results_dir / output_subdir, title=title,
+                            signatures=sent_signatures(captures[sender]))
+        except Exception:
+            logging.exception("BSM GPS analysis %s -> %s failed for run %s",
+                              sender, receiver, input_dir.name)
+            analysis_failed = True
+    return 1 if analysis_failed else 0
 
 
 def main() -> int:

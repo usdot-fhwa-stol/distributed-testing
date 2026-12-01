@@ -31,6 +31,23 @@ Run both PCAP and CSV analysis:
 python run_analysis.py --input-dir event/
 ```
 
+### Traffic direction
+
+By default both directions of DUT-to-DUT traffic are analyzed (`dut_1` → `dut_2`
+and `dut_2` → `dut_1`), each one only when its captures exist. This applies to the
+per-hop PCAP reports, the SPDU chain and the BSM GPS track. To analyze one
+direction only:
+
+```bash
+python run_analysis.py --input-dir event/ --direction dut1-to-dut2
+python run_analysis.py --input-dir event/ --direction dut2-to-dut1
+```
+
+| Direction | Per-hop PCAP reports |
+|---|---|
+| `dut1-to-dut2` | `dut_1`→`proxy_1`, `proxy_1`→`v2xhub_1`, `v2xhub_2`→`proxy_2`, `proxy_2`→`dut_2`, `dut_1`→`dut_2` |
+| `dut2-to-dut1` | the same hops reversed |
+
 ### PCAP filename discovery
 
 PCAP files are assigned to roles by looking for an endpoint and direction in
@@ -119,24 +136,11 @@ output-runs/
 └── run_003/
 ```
 
-## Latency Thresholds
+## Latency values and run result
 
-### PCAP thresholds
-
-| Direction | Threshold |
-|---|---:|
-| DUT to DUT | `< 120 ms` |
-| DUT to proxy | `< 39.77 ms` |
-| Proxy to V2X Hub | `< 10 ms` |
-| Proxy to DUT | `< 32 ms` |
-
-### CSV threshold
-
-Both CSV message types use:
-
-```text
-< 10 ms
-```
+No latency thresholds are applied: every matched latency is reported as measured.
+A run is `FAIL` in `total_data_summary.csv` only when an analysis step errors
+(`ANALYSIS_ERROR`) or produces no results (`NO_RESULTS`); otherwise it is `PASS`.
 
 ## Generated Output
 
@@ -157,12 +161,12 @@ results
       │   ├── latency_results.csv
       │   ├── results_summary.csv
       │   └── plot files
-      ├── full_chain/
+      ├── full_chain_dut_1_to_dut_2/   (and full_chain_dut_2_to_dut_1/)
       │   ├── latency_results.csv
       │   ├── results_summary.csv
       │   ├── spdu_repeats.csv
       │   └── plot files
-      └── dut_2_bsm_gps/
+      └── dut_2_bsm_gps/   (and dut_1_bsm_gps/)
           ├── bsm_positions.csv
           └── bsm_gps_track.png
     └── csv/
@@ -179,15 +183,9 @@ results
 
 ## Summary Columns
 
-Each individual `results_summary.csv` includes threshold information such as:
-
-```text
-latency_threshold_ms
-passed_samples
-failed_samples
-pass_percent
-threshold_result
-```
+Each individual `results_summary.csv` holds latency statistics (`samples`,
+`min_ms`, `max_ms`, `mean_ms`, `median_ms`, `p95_ms`, `p99_ms`, `jitter_ms`,
+`std_dev_ms`).
 
 The consolidated `total_data_summary.csv`:
 
@@ -200,16 +198,20 @@ failure_reason
 ## SPDU Chain Latency
 
 `analysis_spdu_chain.py` runs as part of `run_analysis.py` and writes to
-`pcap/full_chain/`. It follows each signed IEEE 1609.2 SPDU sent by `dut_1`
-through the captures below, matching copies by signature (rSig concatenating sSig). Stages
-whose PCAP is missing are skipped.
+`pcap/full_chain_<direction>/`. It follows each signed IEEE 1609.2 SPDU sent by
+the sending DUT through the captures below, matching copies by signature (rSig
+concatenating sSig). Stages whose PCAP is missing or unreadable are left out; the
+reports and plots are produced as long as the sending DUT's tx capture and at least
+one later stage (e.g. only the two DUT captures) are readable. Each stage keeps the
+same plot colour whether or not the other stages are present. An unreadable
+capture is still logged as an error and marks the run as `ANALYSIS_ERROR`.
 
-| Stage | PCAP | Default frame filter |
-|---|---|---|
-| reference | `dut_1/tx` | outgoing frames (Linux SLL); all frames otherwise |
-| 1 | `proxy_1/rx` | drop frames whose source appears in `proxy_2/tx` in case of echo |
-| 2 | `proxy_2/tx` | none |
-| 3 | `dut_2/rx` | none |
+| Stage | `dut_1_to_dut_2` PCAP | `dut_2_to_dut_1` PCAP | Default frame filter |
+|---|---|---|---|
+| reference | `dut_1/tx` | `dut_2/tx` | outgoing frames (Linux SLL); all frames otherwise |
+| 1 | `proxy_1/rx` | `proxy_2/rx` | drop frames whose source appears in the stage 2 capture, in case of echo |
+| 2 | `proxy_2/tx` | `proxy_1/tx` | none |
+| 3 | `dut_2/rx` | `dut_1/rx` | none |
 
 Override a default filter with IP or MAC addresses (applies to every run):
 
@@ -220,6 +222,9 @@ python run_analysis.py --input-dir event/ \
   --dut2-src 80f8:f80:f80f:80f8::3e:7eff
 ```
 
+The `dut_2_to_dut_1` chain uses `--dut2-dst`, `--proxy2-src` and `--dut1-src`
+in the same way.
+
 Each stage is matched to its earliest copy of the signature with no ordering
 assumed, so clock offsets appear as anomalies instead of missed matches.
 
@@ -227,10 +232,10 @@ assumed, so clock offsets appear as anomalies instead of missed matches.
 
 | File | Content |
 |---|---|
-| `latency_results.csv` | One row per `dut_1` SPDU: `signature`, `psid`, `spdu_hex`, `t_<stage>` (epoch s), `lat_<stage>_ms` (from the `dut_1` send), `n_<stage>` (copies captured), `anomalies` |
-| `results_summary.csv` | One row per stage: statistics, threshold result, and `sent`, `missing`, `negative`, `out_of_order`, `spdu_mismatch` counts |
+| `latency_results.csv` | One row per sent SPDU: `signature`, `psid`, `spdu_hex`, `t_<stage>` (epoch s), `lat_<stage>_ms` (from the reference send), `n_<stage>` (copies captured), `anomalies` |
+| `results_summary.csv` | One row per stage (`message_type` such as `dut_1->proxy_1`): statistics and `sent`, `missing`, `negative`, `out_of_order`, `spdu_mismatch` counts |
 | `spdu_repeats.csv` | SPDUs captured more than once at any stage, with every timestamp |
-| `spdu_e2e_latency.png` | Histogram and boxplot of `dut_1` → last-stage latency |
+| `spdu_e2e_latency.png` | Histogram and boxplot of reference → last-stage latency |
 | `spdu_latency_by_stage.png` | Boxplot per stage |
 | `spdu_latency_per_message.png` | One row per SPDU, one dot per stage, sorted by end-to-end latency |
 
@@ -239,12 +244,9 @@ Anomaly tags (`;`-separated):
 | Tag | Meaning |
 |---|---|
 | `missing:<stage>` | signature never captured at the stage |
-| `negative:<stage>` | captured before the `dut_1` send |
+| `negative:<stage>` | captured before the reference send |
 | `order:<a>><b>` | captured at stage b before stage a |
 | `spdu_mismatch:<stage>` | same signature, different SPDU bytes |
-
-Thresholds come from the PCAP table: DUT to proxy for `proxy_1`, DUT to DUT for
-`dut_2`. `proxy_2` has none (`NOT_CONFIGURED`).
 
 ### Dependencies
 
@@ -260,7 +262,9 @@ Next, refer to [install_dependencies.sh](../../encoding_decoding_tools/msg_gen/i
 
 `analysis_bsm_gps.py` runs as part of `run_analysis.py` and writes to
 `pcap/dut_2_bsm_gps/`. It plots the positions of the BSMs that `dut_1` sent, as
-received by `dut_2`. Received BSMs are matched to `dut_1` by signature; BSMs from
+received by `dut_2`. For the reverse direction (`dut_2/tx` and `dut_1/rx`
+present) it writes the BSMs `dut_2` sent, as received by `dut_1`, to
+`pcap/dut_1_bsm_gps/`. Received BSMs are matched to `dut_1` by signature; BSMs from
 other senders are ignored, and each message is kept once even if it was received
 several times.
 

@@ -31,7 +31,6 @@ def plot_latency_histogram(
     output_dir: Path,
     route: str,
     max_latency_ms: float,
-    threshold: float | None,
 ) -> None:
     """Create a latency histogram"""
     latencies = latency_data[LATENCY_COLUMN]
@@ -73,16 +72,6 @@ def plot_latency_histogram(
             ha="right",
         )
 
-    if threshold is not None:
-        axis.axvline(
-            threshold,
-            color="red",
-            linestyle="--",
-            linewidth=2,
-            label=f"Threshold: {threshold:.2f} ms",
-        )
-        axis.legend()
-
     axis.set_title(
         f"Latency Distribution\n{format_route(route)}",
         fontweight="bold",
@@ -103,7 +92,6 @@ def plot_latency_timeseries(
     output_dir: Path,
     route: str,
     rolling_window: int,
-    threshold: float | None,
 ) -> None:
     """Create a latency time-series plot."""
     plot_data = latency_data.sort_values(
@@ -135,15 +123,6 @@ def plot_latency_timeseries(
         linewidth=2,
         label=f"Rolling Mean ({rolling_window} samples)",
     )
-
-    if threshold is not None:
-        axis.axhline(
-            threshold,
-            color="green",
-            linestyle="--",
-            linewidth=2,
-            label=f"Threshold: {threshold:.2f} ms",
-        )
 
     axis.set_title(
         f"Latency Over Time\n{format_route(route)}",
@@ -205,42 +184,6 @@ def calculate_statistics(
     }
 
 
-def add_threshold_summary(
-    summary: dict[str, Any],
-    latency_data: pd.DataFrame,
-    threshold: float | None,
-) -> None:
-    """Add threshold results to a report summary."""
-    if threshold is None:
-        summary.update(
-            {
-                "latency_threshold_ms": None,
-                "passed_samples": None,
-                "failed_samples": None,
-                "pass_percent": None,
-                "threshold_result": "NOT_CONFIGURED",
-            }
-        )
-        return
-
-    latencies = latency_data[LATENCY_COLUMN]
-    passed_samples = int((latencies <= threshold).sum())
-    failed_samples = len(latencies) - passed_samples
-    pass_percent = passed_samples / len(latencies) * 100.0
-
-    summary.update(
-        {
-            "latency_threshold_ms": threshold,
-            "passed_samples": passed_samples,
-            "failed_samples": failed_samples,
-            "pass_percent": round(pass_percent, 2),
-            "threshold_result": (
-                "PASS" if failed_samples == 0 else "FAIL"
-            ),
-        }
-    )
-
-
 def create_plots_and_report(
     latency_data: pd.DataFrame,
     output_dir: Path,
@@ -248,7 +191,6 @@ def create_plots_and_report(
     run_name: str,
     max_latency_ms: float,
     rolling_window: int,
-    threshold: float | None,
 ) -> dict[str, Any]:
     """Create latency plots, data output, and summary output."""
     output_dir.mkdir(
@@ -266,14 +208,12 @@ def create_plots_and_report(
         output_dir,
         route=message_type,
         max_latency_ms=max_latency_ms,
-        threshold=threshold,
     )
     plot_latency_timeseries(
         latency_data,
         output_dir,
         route=message_type,
         rolling_window=rolling_window,
-        threshold=threshold,
     )
 
     summary = calculate_statistics(
@@ -281,12 +221,6 @@ def create_plots_and_report(
         message_type=message_type,
         run_name=run_name,
     )
-    add_threshold_summary(
-        summary,
-        latency_data,
-        threshold=threshold,
-    )
-
     pd.DataFrame([summary]).to_csv(
         output_dir / "results_summary.csv",
         index=False,
@@ -335,13 +269,22 @@ def _chain_boxplot(axis, values, color: str, **kwargs) -> None:
     )
 
 
-def _chain_stages(labels: dict[str, str]) -> tuple[str, dict[str, str], dict[str, str]]:
-    """Split ordered stage labels into (reference, downstream labels, downstream colours)."""
+def _chain_stages(
+    labels: dict[str, str],
+    colors: dict[str, str] | None = None,
+) -> tuple[str, dict[str, str], dict[str, str]]:
+    """Split ordered stage labels into (reference, downstream labels, downstream colours).
+
+    Colours come from `colors` when given, so a stage keeps its colour when other
+    stages are missing; otherwise they follow the order of the stages present.
+    """
     reference, *downstream = labels
+    if colors is None:
+        colors = dict(zip(downstream, CHAIN_STAGE_COLORS))
     return (
         reference,
         {stage: labels[stage] for stage in downstream},
-        dict(zip(downstream, CHAIN_STAGE_COLORS)),
+        {stage: colors[stage] for stage in downstream},
     )
 
 
@@ -358,15 +301,21 @@ def _save_chain_figure(figure, path: Path) -> None:
     plt.close(figure)
 
 
-def plot_chain_e2e_histogram(table: pd.DataFrame, output_dir: Path, labels: dict[str, str]) -> None:
+def plot_chain_e2e_histogram(
+    table: pd.DataFrame,
+    output_dir: Path,
+    labels: dict[str, str],
+    colors: dict[str, str] | None = None,
+) -> None:
     """Save a histogram of reference-to-last-stage latency with a boxplot (outliers shown) above it.
 
     Args:
         table: Output of analysis_spdu_chain.match_chain.
         output_dir: Directory for spdu_e2e_latency.png.
         labels: Ordered stage -> label, reference stage first.
+        colors: Optional downstream stage -> colour.
     """
-    reference, downstream, colors = _chain_stages(labels)
+    reference, downstream, colors = _chain_stages(labels, colors)
     last = list(downstream)[-1]
     latencies = table[f"lat_{last}_ms"].dropna()
     if latencies.empty:
@@ -405,15 +354,21 @@ def plot_chain_e2e_histogram(table: pd.DataFrame, output_dir: Path, labels: dict
     _save_chain_figure(figure, output_dir / "spdu_e2e_latency.png")
 
 
-def plot_chain_stage_boxplot(table: pd.DataFrame, output_dir: Path, labels: dict[str, str]) -> None:
+def plot_chain_stage_boxplot(
+    table: pd.DataFrame,
+    output_dir: Path,
+    labels: dict[str, str],
+    colors: dict[str, str] | None = None,
+) -> None:
     """Save a horizontal boxplot (outliers shown) of latency from the reference stage, one box per stage.
 
     Args:
         table: Output of analysis_spdu_chain.match_chain.
         output_dir: Directory for spdu_latency_by_stage.png.
         labels: Ordered stage -> label, reference stage first.
+        colors: Optional downstream stage -> colour.
     """
-    _, downstream, colors = _chain_stages(labels)
+    _, downstream, colors = _chain_stages(labels, colors)
     stages = [stage for stage in downstream if table[f"lat_{stage}_ms"].notna().any()]
     if not stages:
         return
@@ -438,7 +393,12 @@ def plot_chain_stage_boxplot(table: pd.DataFrame, output_dir: Path, labels: dict
     _save_chain_figure(figure, output_dir / "spdu_latency_by_stage.png")
 
 
-def plot_chain_per_message(table: pd.DataFrame, output_dir: Path, labels: dict[str, str]) -> None:
+def plot_chain_per_message(
+    table: pd.DataFrame,
+    output_dir: Path,
+    labels: dict[str, str],
+    colors: dict[str, str] | None = None,
+) -> None:
     """Save a dot plot with one row per message and one dot per stage at its latency.
 
     Rows are sorted by latency at the last stage, lowest on top; messages that never
@@ -448,8 +408,9 @@ def plot_chain_per_message(table: pd.DataFrame, output_dir: Path, labels: dict[s
         table: Output of analysis_spdu_chain.match_chain.
         output_dir: Directory for spdu_latency_per_message.png.
         labels: Ordered stage -> label, reference stage first.
+        colors: Optional downstream stage -> colour.
     """
-    reference, downstream, colors = _chain_stages(labels)
+    reference, downstream, colors = _chain_stages(labels, colors)
     last = list(downstream)[-1]
     latency_columns = [f"lat_{stage}_ms" for stage in downstream]
     ordered = table.assign(

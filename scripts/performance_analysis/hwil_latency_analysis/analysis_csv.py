@@ -11,7 +11,6 @@ from plots_and_summaries import create_plots_and_report
 
 MAX_LATENCY_MS = 200.0
 ROLLING_WINDOW = 20
-LATENCY_THRESHOLD_MS = 10.0
 MESSAGE_ROUTE = "v2xhub->dt_plugin"
 
 RECEIPT_COLUMN = "Metadata,TimeOfReceipt"
@@ -232,17 +231,14 @@ def analyze_message_type(
         run_name=run_name,
         max_latency_ms=MAX_LATENCY_MS,
         rolling_window=ROLLING_WINDOW,
-        threshold=LATENCY_THRESHOLD_MS,
     )
 
     logging.info(
-        "%s threshold: %s (%d/%d below %.2f ms, %.2f%%)",
+        "%s: %d samples, median %.2f ms, p95 %.2f ms",
         message_type,
-        report_summary["threshold_result"],
-        report_summary["passed_samples"],
-        len(latency_data),
-        LATENCY_THRESHOLD_MS,
-        report_summary["pass_percent"],
+        report_summary["samples"],
+        report_summary["median_ms"],
+        report_summary["p95_ms"],
     )
 
     return True

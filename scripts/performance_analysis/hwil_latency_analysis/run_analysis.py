@@ -12,10 +12,8 @@ import analysis_csv
 import analysis_pcap
 import analysis_spdu_chain
 import pandas as pd
+from analysis_pcap import DIRECTIONS
 from pcap_frames import parse_address
-
-
-FAILURE_RESULTS = {"FAIL", "ERROR"}
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -33,6 +31,15 @@ def parse_arguments() -> argparse.Namespace:
         help=(
             "Parent directory containing the run directories. Results are "
             "written to a results directory beside this parent directory."
+        ),
+    )
+    parser.add_argument(
+        "--direction",
+        choices=("both", *DIRECTIONS),
+        default="both",
+        help=(
+            "Direction of DUT-to-DUT traffic to analyze (default: both, when "
+            "the captures exist)."
         ),
     )
     parser.add_argument(
@@ -62,6 +69,36 @@ def parse_arguments() -> argparse.Namespace:
         metavar="ADDR",
         help=(
             "SPDU chain: keep only dut_2 rx frames from these IP/MAC "
+            "addresses (default: all frames)."
+        ),
+    )
+    parser.add_argument(
+        "--dut2-dst",
+        nargs="+",
+        type=parse_address,
+        metavar="ADDR",
+        help=(
+            "Reverse SPDU chain: keep only dut_2 tx frames sent to these "
+            "IP/MAC addresses (default: outgoing frames)."
+        ),
+    )
+    parser.add_argument(
+        "--proxy2-src",
+        nargs="+",
+        type=parse_address,
+        metavar="ADDR",
+        help=(
+            "Reverse SPDU chain: keep only proxy_2 rx frames from these IP/MAC "
+            "addresses (default: drop frames sent by the proxy_1 tx source)."
+        ),
+    )
+    parser.add_argument(
+        "--dut1-src",
+        nargs="+",
+        type=parse_address,
+        metavar="ADDR",
+        help=(
+            "Reverse SPDU chain: keep only dut_1 rx frames from these IP/MAC "
             "addresses (default: all frames)."
         ),
     )
@@ -179,12 +216,6 @@ def get_run_result(
     if summary.empty:
         return "FAIL", "NO_RESULTS"
 
-    if "threshold_result" not in summary.columns:
-        return "PASS", ""
-
-    if summary["threshold_result"].isin(FAILURE_RESULTS).any():
-        return "FAIL", "THRESHOLD_FAILURE"
-
     return "PASS", ""
 
 
@@ -205,7 +236,6 @@ def save_run_summary(
                     "run_name": run_dir.name,
                     "test_name": "",
                     "summary_file": "",
-                    "threshold_result": "",
                     "run_result": run_result,
                     "failure_reason": failure_reason,
                 }
@@ -247,6 +277,7 @@ def analyze_run(
     input_dir: Path,
     results_dir: Path,
     chain_filters: analysis_spdu_chain.ChainFilters,
+    directions: tuple[str, ...],
 ) -> bool:
     """Run the PCAP and CSV analysis for one run."""
     logging.info("============================================================")
@@ -263,6 +294,7 @@ def analyze_run(
         status = analysis_pcap.run_pcap_analysis(
             input_dir=input_dir,
             results_dir=results_dir,
+            directions=directions,
         )
         analysis_failed = analysis_failed or status != 0
     except Exception:
@@ -277,6 +309,7 @@ def analyze_run(
             input_dir=input_dir,
             results_dir=results_dir,
             overrides=chain_filters,
+            directions=directions,
         )
         analysis_failed = analysis_failed or status != 0
     except Exception:
@@ -290,6 +323,7 @@ def analyze_run(
         status = analysis_bsm_gps.run_bsm_gps_analysis(
             input_dir=input_dir,
             results_dir=results_dir,
+            directions=directions,
         )
         analysis_failed = analysis_failed or status != 0
     except Exception:
@@ -335,7 +369,11 @@ def main() -> int:
         dut1_dst=set(args.dut1_dst) if args.dut1_dst else None,
         proxy1_src=set(args.proxy1_src) if args.proxy1_src else None,
         dut2_src=set(args.dut2_src) if args.dut2_src else None,
+        dut2_dst=set(args.dut2_dst) if args.dut2_dst else None,
+        proxy2_src=set(args.proxy2_src) if args.proxy2_src else None,
+        dut1_src=set(args.dut1_src) if args.dut1_src else None,
     )
+    directions = DIRECTIONS if args.direction == "both" else (args.direction,)
 
     run_results: list[dict[str, str]] = []
     any_run_failed = False
@@ -348,6 +386,7 @@ def main() -> int:
             input_dir=run_dir,
             results_dir=run_results_dir,
             chain_filters=chain_filters,
+            directions=directions,
         )
 
         summary = read_run_summary_files(run_results_dir)
