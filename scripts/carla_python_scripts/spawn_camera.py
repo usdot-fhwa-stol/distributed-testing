@@ -4,6 +4,7 @@ import numpy as np
 import queue
 import time
 import os
+from collections import deque
 
 ### CARLA Connection Defaults
 CARLA_HOST = os.getenv("VUG_LOCAL_ADDRESS")
@@ -11,14 +12,24 @@ CARLA_PORT = 2000
 CARLA_TIMEOUT = 10.0
 
 ### CARLA Camera Settings
-CAMERA_WIDTH = 1920
-CAMERA_HEIGHT = 1080
+CAMERA_WIDTH = 1280
+CAMERA_HEIGHT = 720
 CAMERA_FOV = 70
 CAMERA_POSTPROCESS = True
 CAMERA_SENSOR_TICK = 0.0
 
 # Maximum number of frames buffered per camera. Older frames are discarded to keep the display responsive
 IMAGE_QUEUE_SIZE = 2
+
+### FPS Overlay
+# Draw an FPS readout in the corner of each camera window (toggle at runtime with F)
+SHOW_FPS = True
+# Window (seconds) over which FPS is averaged
+FPS_AVERAGE_WINDOW = 1.0
+
+### Vehicle Speed Overlay
+# Show the vehicle's speed (mph) in the top-right corner of vehicle POV cameras
+SHOW_VEHICLE_SPEED = True
 
 ### Camera Configurations
 # One camera is spawned for every entry in this list
@@ -44,16 +55,17 @@ CAMERA_CONFIGS = [
     {
         "name": "Camera 2 - Pedestrian POV (Town10)",
         "source": "static",
-        "location": (-37.645889,36.214305,2.202435),
+        # Moved 2 m back (opposite the viewing direction) from (-37.645889,36.214305)
+        "location": (-35.696371,35.767786,2.202435),
         "rotation": (-0.835117,167.099457,0.0),
     },
     # Example vehicle POV camera (uncomment to enable):
-    # {
-    #     "name": "Camera 3 - Vehicle POV (Town10)",
-    #     "source": "vehicle",
-    #     "location": (-49.263493,31.987284,4.743451),
-    #     "rotation": (-20.602409,52.059422,0.0),
-    # },
+    {
+        "name": "Camera 3 - Vehicle POV (Town10)",
+        "source": "vehicle",
+        "location": (-49.263493,31.987284,4.743451),
+        "rotation": (-20.602409,52.059422,0.0),
+    },
 ]
 
 ### Pedestrian POV Settings
@@ -73,8 +85,10 @@ PEDESTRIAN_YAW_OFFSET = -90.0
 VEHICLE_ROLE_NAME = "carma"
 # Driver eye position, relative to the vehicle's bounding box (m). Defaults approximate the
 # driver's seat of a left-hand-drive sedan (e.g. Lincoln MKZ).
-# Forward of the vehicle center (negative = toward the rear)
-VEHICLE_EYE_FORWARD_OFFSET = 0.0
+# Forward of the vehicle center (negative = toward the rear). Set far enough forward to sit
+# just past the windshield glass so the cabin/windshield mesh doesn't clip into the view.
+# Increase if the windshield or A-pillars are still visible; decrease if the hood dominates.
+VEHICLE_EYE_FORWARD_OFFSET = 1.0
 # Right of the vehicle centerline; negative = left (driver side for left-hand drive)
 VEHICLE_EYE_SIDE_OFFSET = -0.37
 # Eye height below the roof (top of the bounding box)
@@ -220,6 +234,64 @@ def make_image_callback(image_queue):
     return on_image
 
 
+### FPS Overlay
+def update_fps(camera_state, now):
+    """Record a displayed frame and return the average FPS over FPS_AVERAGE_WINDOW."""
+    times = camera_state["frame_times"]
+    times.append(now)
+    while times and now - times[0] > FPS_AVERAGE_WINDOW:
+        times.popleft()
+    if len(times) < 2:
+        return 0.0
+    return (len(times) - 1) / (times[-1] - times[0])
+
+
+def draw_fps(frame, fps, sim_frame):
+    """Draw a MangoHud-style FPS box in the top-left corner of the frame."""
+    # Scale text with image height so it stays readable at any resolution
+    scale = max(frame.shape[0] / 1080.0, 0.4)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    lines = [(f"FPS {fps:5.1f}", 1.2 * scale), (f"Frame {sim_frame}", 0.7 * scale)]
+    thickness = max(int(2 * scale), 1)
+    pad = int(12 * scale)
+
+    sizes = [cv2.getTextSize(text, font, s, thickness)[0] for text, s in lines]
+    box_w = max(w for w, _ in sizes) + 2 * pad
+    box_h = sum(h for _, h in sizes) + pad * (len(lines) + 1)
+
+    # Semi-transparent dark background
+    roi = frame[0:box_h, 0:box_w]
+    roi[:] = (roi * 0.4).astype(np.uint8)
+
+    # FPS color: green >= 25, yellow >= 15, red below
+    fps_color = (0, 255, 0) if fps >= 25 else (0, 255, 255) if fps >= 15 else (0, 0, 255)
+    y = 0
+    for (text, s), (_, h), color in zip(lines, sizes, [fps_color, (255, 255, 255)]):
+        y += pad + h
+        cv2.putText(frame, text, (pad, y), font, s, color, thickness, cv2.LINE_AA)
+
+
+### Vehicle Speed Overlay
+MPS_TO_MPH = 2.236936
+
+
+def draw_speed(frame, mph):
+    """Draw the vehicle speed in mph in the top-right corner of the frame."""
+    scale = max(frame.shape[0] / 1080.0, 0.4)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    text = f"{mph:3.0f} mph"
+    font_scale = 2.8 * scale
+    thickness = max(int(6 * scale), 2)
+    pad = int(18 * scale)
+
+    (w, h), _ = cv2.getTextSize(text, font, font_scale, thickness)
+    x0 = frame.shape[1] - w - 2 * pad
+    roi = frame[0:h + 2 * pad, x0:]
+    roi[:] = (roi * 0.4).astype(np.uint8)
+    cv2.putText(frame, text, (x0 + pad, h + pad), font, font_scale,
+                (255, 255, 255), thickness, cv2.LINE_AA)
+
+
 def main():
 
     if not CARLA_HOST:
@@ -254,6 +326,7 @@ def main():
 
     # Camera State
     cameras = []
+    tick_callback_id = None
     try:
         #Spawn Cameras
         for config in CAMERA_CONFIGS:
@@ -282,6 +355,13 @@ def main():
                 "image_count": 0,
                 "last_image_time": time.monotonic(),
                 "last_warning_time": 0.0,
+                "frame_times": deque(),
+                # Vehicle whose speed is shown on this camera (vehicle POV cameras only)
+                "speed_actor_id": (
+                    parent.id
+                    if SHOW_VEHICLE_SPEED and parent is not None and parent.type_id.startswith("vehicle.")
+                    else None
+                ),
             }
             cameras.append(camera_state)
             print(f"\tActor ID: {camera.id}")
@@ -298,7 +378,23 @@ def main():
 
         print(f"\nSuccessfully spawned {len(cameras)} camera(s).")
         print("Waiting for camera images...")
-        print("Press Q or ESC to exit.\n")
+        print("Press Q or ESC to exit, F to toggle the FPS overlay.\n")
+
+        show_fps = SHOW_FPS
+
+        # Track vehicle speeds from each world tick's snapshot (no extra server calls per frame)
+        speed_actor_ids = {c["speed_actor_id"] for c in cameras if c["speed_actor_id"] is not None}
+        vehicle_speeds = {}
+
+        def on_world_tick(snapshot):
+            for actor_id in speed_actor_ids:
+                actor_snapshot = snapshot.find(actor_id)
+                if actor_snapshot is not None:
+                    v = actor_snapshot.get_velocity()
+                    vehicle_speeds[actor_id] = (v.x * v.x + v.y * v.y + v.z * v.z) ** 0.5
+
+        if speed_actor_ids:
+            tick_callback_id = world.on_tick(on_world_tick)
 
         # Video Streaming Loop
         while True:
@@ -325,6 +421,14 @@ def main():
                     )
 
                     frame = array[:,:,:3].copy()
+
+                    fps = update_fps(camera_state, current_time)
+                    if show_fps:
+                        draw_fps(frame, fps, image.frame)
+
+                    speed_actor_id = camera_state["speed_actor_id"]
+                    if speed_actor_id in vehicle_speeds:
+                        draw_speed(frame, vehicle_speeds[speed_actor_id] * MPS_TO_MPH)
 
                     cv2.imshow(
                         camera_state["window_name"],
@@ -367,12 +471,20 @@ def main():
             if key == ord("q") or key == 27: #ESC
                 print("\nExit requested.")
                 break
+            if key == ord("f"):
+                show_fps = not show_fps
     except Exception as exc:
         print(f"Error: {exc}")
         raise
 
     finally:
         # Cleanup
+        if tick_callback_id is not None:
+            try:
+                world.remove_on_tick(tick_callback_id)
+            except Exception as e:
+                print(f"Warning: Could not remove world tick callback: {e}")
+
         print("\nCleaning up cameras...")
         for camera_state in cameras:
             camera = camera_state["actor"]
