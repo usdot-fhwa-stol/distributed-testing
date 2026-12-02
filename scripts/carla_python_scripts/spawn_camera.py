@@ -68,8 +68,9 @@ PEDESTRIAN_FORWARD_OFFSET = 0.30
 PEDESTRIAN_YAW_OFFSET = -90.0
 
 ### Vehicle POV Settings
-# Optional role_name to pick a specific vehicle; if None, the first vehicle found is used
-VEHICLE_ROLE_NAME = None
+# Substring of the vehicle's role_name used to pick the vehicle (case-insensitive);
+# if None, the first vehicle found is used
+VEHICLE_ROLE_NAME = "carma"
 # Camera position relative to the vehicle origin, as multiples of the bounding box extents
 # (x forward, y right, z up). Defaults give a view just above the hood, near the windshield.
 VEHICLE_CAMERA_OFFSET = (0.8, 0.0, 1.3)
@@ -97,13 +98,13 @@ def find_vehicle(world):
     if VEHICLE_ROLE_NAME is not None:
         vehicles = [
             v for v in vehicles
-            if v.attributes.get("role_name") == VEHICLE_ROLE_NAME
+            if VEHICLE_ROLE_NAME.lower() in v.attributes.get("role_name", "").lower()
         ]
     if not vehicles:
         return None
     if len(vehicles) > 1:
         print(f"Found {len(vehicles)} vehicles, using actor {vehicles[0].id}. "
-              "Set VEHICLE_ROLE_NAME to select a specific one.")
+              "Set VEHICLE_ROLE_NAME to a more specific substring to select one.")
     return vehicles[0]
 
 
