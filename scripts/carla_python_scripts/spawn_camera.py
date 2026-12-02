@@ -29,7 +29,7 @@ IMAGE_QUEUE_SIZE = 2
 #   "spectator"  - snapshot the CARLA spectator's current view at startup
 #   "pedestrian" - static first-person view from the pedestrian's starting
 #                  location (eye height, facing the pedestrian's heading)
-#   "vehicle"    - driver POV camera attached to a vehicle; it follows the
+#   "vehicle"    - driver's-eye camera attached to a vehicle; it follows the
 #                  vehicle as it moves (see Vehicle POV Settings below)
 # For "spectator"/"pedestrian"/"vehicle", location/rotation are fallbacks if the
 # transform cannot be resolved (the fallback camera is static, not attached).
@@ -71,9 +71,14 @@ PEDESTRIAN_YAW_OFFSET = -90.0
 # Substring of the vehicle's role_name used to pick the vehicle (case-insensitive);
 # if None, the first vehicle found is used
 VEHICLE_ROLE_NAME = "carma"
-# Camera position relative to the vehicle origin, as multiples of the bounding box extents
-# (x forward, y right, z up). Defaults give a view just above the hood, near the windshield.
-VEHICLE_CAMERA_OFFSET = (0.8, 0.0, 1.3)
+# Driver eye position, relative to the vehicle's bounding box (m). Defaults approximate the
+# driver's seat of a left-hand-drive sedan (e.g. Lincoln MKZ).
+# Forward of the vehicle center (negative = toward the rear)
+VEHICLE_EYE_FORWARD_OFFSET = 0.0
+# Right of the vehicle centerline; negative = left (driver side for left-hand drive)
+VEHICLE_EYE_SIDE_OFFSET = -0.37
+# Eye height below the roof (top of the bounding box)
+VEHICLE_EYE_OFFSET_FROM_TOP = 0.25
 # Camera rotation relative to the vehicle heading (pitch, yaw, roll) in degrees
 VEHICLE_CAMERA_ROTATION = (0.0, 0.0, 0.0)
 
@@ -109,16 +114,17 @@ def find_vehicle(world):
 
 
 def get_vehicle_pov_transform(world):
-    """Driver POV transform relative to the vehicle, plus the vehicle to attach to."""
+    """Driver's-eye transform relative to the vehicle, plus the vehicle to attach to."""
     vehicle = find_vehicle(world)
     if vehicle is None:
         return None, None
 
-    extent = vehicle.bounding_box.extent
+    # Transform is relative to the actor origin; bbox.location is the center offset
+    bbox = vehicle.bounding_box
     location = carla.Location(
-        x=VEHICLE_CAMERA_OFFSET[0] * extent.x,
-        y=VEHICLE_CAMERA_OFFSET[1] * extent.y,
-        z=VEHICLE_CAMERA_OFFSET[2] * extent.z,
+        x=bbox.location.x + VEHICLE_EYE_FORWARD_OFFSET,
+        y=bbox.location.y + VEHICLE_EYE_SIDE_OFFSET,
+        z=bbox.location.z + bbox.extent.z - VEHICLE_EYE_OFFSET_FROM_TOP,
     )
     rotation = carla.Rotation(
         pitch=VEHICLE_CAMERA_ROTATION[0],
@@ -127,7 +133,8 @@ def get_vehicle_pov_transform(world):
     )
     print(f"Vehicle actor {vehicle.id} ({vehicle.type_id}, "
           f"role_name={vehicle.attributes.get('role_name')}) "
-          f"at {vehicle.get_transform().location}")
+          f"at {vehicle.get_transform().location}, "
+          f"eye height {location.z - (bbox.location.z - bbox.extent.z):.2f} m")
     return carla.Transform(location, rotation), vehicle
 
 
