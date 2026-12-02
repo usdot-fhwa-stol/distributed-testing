@@ -29,8 +29,10 @@ IMAGE_QUEUE_SIZE = 2
 #   "spectator"  - snapshot the CARLA spectator's current view at startup
 #   "pedestrian" - static first-person view from the pedestrian's starting
 #                  location (eye height, facing the pedestrian's heading)
-# For "spectator"/"pedestrian", location/rotation are fallbacks if the
-# transform cannot be resolved.
+#   "vehicle"    - driver POV camera attached to a vehicle; it follows the
+#                  vehicle as it moves (see Vehicle POV Settings below)
+# For "spectator"/"pedestrian"/"vehicle", location/rotation are fallbacks if the
+# transform cannot be resolved (the fallback camera is static, not attached).
 # TODO: Add, remove, or modify entries to configure your camera
 CAMERA_CONFIGS = [
     {
@@ -45,6 +47,13 @@ CAMERA_CONFIGS = [
         "location": (-37.645889,36.214305,2.202435),
         "rotation": (-0.835117,167.099457,0.0),
     },
+    # Example vehicle POV camera (uncomment to enable):
+    # {
+    #     "name": "Camera 3 - Vehicle POV (Town10)",
+    #     "source": "vehicle",
+    #     "location": (-49.263493,31.987284,4.743451),
+    #     "rotation": (-20.602409,52.059422,0.0),
+    # },
 ]
 
 ### Pedestrian POV Settings
@@ -57,6 +66,15 @@ PEDESTRIAN_FORWARD_OFFSET = 0.30
 # Yaw offset relative to the pedestrian's heading (deg). CARLA yaw is clockwise from above,
 # so negative = turn left, positive = turn right.
 PEDESTRIAN_YAW_OFFSET = -90.0
+
+### Vehicle POV Settings
+# Optional role_name to pick a specific vehicle; if None, the first vehicle found is used
+VEHICLE_ROLE_NAME = None
+# Camera position relative to the vehicle origin, as multiples of the bounding box extents
+# (x forward, y right, z up). Defaults give a view just above the hood, near the windshield.
+VEHICLE_CAMERA_OFFSET = (0.8, 0.0, 1.3)
+# Camera rotation relative to the vehicle heading (pitch, yaw, roll) in degrees
+VEHICLE_CAMERA_ROTATION = (0.0, 0.0, 0.0)
 
 
 def find_pedestrian(world):
@@ -72,6 +90,44 @@ def find_pedestrian(world):
         print(f"Found {len(walkers)} pedestrians, using actor {walkers[0].id}. "
               "Set PEDESTRIAN_ROLE_NAME to select a specific one.")
     return walkers[0]
+
+
+def find_vehicle(world):
+    vehicles = list(world.get_actors().filter("vehicle.*"))
+    if VEHICLE_ROLE_NAME is not None:
+        vehicles = [
+            v for v in vehicles
+            if v.attributes.get("role_name") == VEHICLE_ROLE_NAME
+        ]
+    if not vehicles:
+        return None
+    if len(vehicles) > 1:
+        print(f"Found {len(vehicles)} vehicles, using actor {vehicles[0].id}. "
+              "Set VEHICLE_ROLE_NAME to select a specific one.")
+    return vehicles[0]
+
+
+def get_vehicle_pov_transform(world):
+    """Driver POV transform relative to the vehicle, plus the vehicle to attach to."""
+    vehicle = find_vehicle(world)
+    if vehicle is None:
+        return None, None
+
+    extent = vehicle.bounding_box.extent
+    location = carla.Location(
+        x=VEHICLE_CAMERA_OFFSET[0] * extent.x,
+        y=VEHICLE_CAMERA_OFFSET[1] * extent.y,
+        z=VEHICLE_CAMERA_OFFSET[2] * extent.z,
+    )
+    rotation = carla.Rotation(
+        pitch=VEHICLE_CAMERA_ROTATION[0],
+        yaw=VEHICLE_CAMERA_ROTATION[1],
+        roll=VEHICLE_CAMERA_ROTATION[2],
+    )
+    print(f"Vehicle actor {vehicle.id} ({vehicle.type_id}, "
+          f"role_name={vehicle.attributes.get('role_name')}) "
+          f"at {vehicle.get_transform().location}")
+    return carla.Transform(location, rotation), vehicle
 
 
 def get_pedestrian_pov_transform(world):
@@ -104,8 +160,10 @@ def get_pedestrian_pov_transform(world):
 
 
 def resolve_camera_transform(world, config):
+    """Return (transform, parent). If parent is not None, transform is relative to it."""
     source = config.get("source", "static")
     transform = None
+    parent = None
 
     if source == "spectator":
         transform = world.get_spectator().get_transform()
@@ -113,6 +171,10 @@ def resolve_camera_transform(world, config):
         transform = get_pedestrian_pov_transform(world)
         if transform is None:
             print("Warning: No pedestrian found; using fallback location/rotation.")
+    elif source == "vehicle":
+        transform, parent = get_vehicle_pov_transform(world)
+        if transform is None:
+            print("Warning: No vehicle found; using fallback location/rotation.")
 
     if transform is None:
         location = carla.Location(*config["location"])
@@ -123,7 +185,7 @@ def resolve_camera_transform(world, config):
         )
         transform = carla.Transform(location, rotation)
 
-    return transform
+    return transform, parent
 
 ### Image Callback
 def make_image_callback(image_queue):
@@ -189,12 +251,21 @@ def main():
         for config in CAMERA_CONFIGS:
             camera_name = config["name"]
 
-            transform = resolve_camera_transform(world, config)
+            transform, parent = resolve_camera_transform(world, config)
 
             image_queue = queue.Queue(maxsize=IMAGE_QUEUE_SIZE)
             
             print(f"\nSpawning {camera_name}...")
-            camera = world.spawn_actor(camera_bp, transform)
+            if parent is not None:
+                camera = world.spawn_actor(
+                    camera_bp,
+                    transform,
+                    attach_to=parent,
+                    attachment_type=carla.AttachmentType.Rigid,
+                )
+                print(f"\tAttached to actor {parent.id}")
+            else:
+                camera = world.spawn_actor(camera_bp, transform)
             camera_state = {
                 "name": camera_name,
                 "window_name": camera_name,
