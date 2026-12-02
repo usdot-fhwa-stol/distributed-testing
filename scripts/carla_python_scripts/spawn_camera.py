@@ -24,19 +24,106 @@ IMAGE_QUEUE_SIZE = 2
 # One camera is spawned for every entry in this list
 # location: (x,y,z)
 # rotation: (pitch, yaw, roll)
+# source:
+#   "static"     - use location/rotation as given
+#   "spectator"  - snapshot the CARLA spectator's current view at startup
+#   "pedestrian" - static first-person view from the pedestrian's starting
+#                  location (eye height, facing the pedestrian's heading)
+# For "spectator"/"pedestrian", location/rotation are fallbacks if the
+# transform cannot be resolved.
 # TODO: Add, remove, or modify entries to configure your camera
 CAMERA_CONFIGS = [
     {
-        "name": "Camera 1 - Top Down (Town10)",
-        "location": (-41.353390,73.122391,100.442856),
-        "rotation": (-87.815765,-89.706406,0.0),
+        "name": "Camera 1 - Spectator View (Town10)",
+        "source": "static",
+        "location": (-49.263493,31.987284,4.743451),
+        "rotation": (-20.602409,52.059422,0.0),
     },
     {
-        "name": "Camera 2 - Street View (Town10)",
-        "location": (-51.879086,24.768240,3.243282),
-        "rotation": (-5.975470,79.513199,0.0),
+        "name": "Camera 2 - Pedestrian POV (Town10)",
+        "source": "static",
+        "location": (-39.108028,36.549194,2.202435),
+        "rotation": (-0.835117,167.099457,0.0),
     },
 ]
+
+### Pedestrian POV Settings
+# Optional role_name to pick a specific walker; if None, the first walker found is used
+PEDESTRIAN_ROLE_NAME = None
+# Eye height below the top of the pedestrian's bounding box (m)
+PEDESTRIAN_EYE_OFFSET_FROM_TOP = 0.10
+# Push the camera slightly forward so it is not inside the pedestrian's head mesh (m)
+PEDESTRIAN_FORWARD_OFFSET = 0.30
+# Yaw offset relative to the pedestrian's heading (deg). CARLA yaw is clockwise from above,
+# so negative = turn left, positive = turn right.
+PEDESTRIAN_YAW_OFFSET = -90.0
+
+
+def find_pedestrian(world):
+    walkers = list(world.get_actors().filter("walker.pedestrian.*"))
+    if PEDESTRIAN_ROLE_NAME is not None:
+        walkers = [
+            w for w in walkers
+            if w.attributes.get("role_name") == PEDESTRIAN_ROLE_NAME
+        ]
+    if not walkers:
+        return None
+    if len(walkers) > 1:
+        print(f"Found {len(walkers)} pedestrians, using actor {walkers[0].id}. "
+              "Set PEDESTRIAN_ROLE_NAME to select a specific one.")
+    return walkers[0]
+
+
+def get_pedestrian_pov_transform(world):
+    """Static eye-level transform at the pedestrian's current (starting) position."""
+    walker = find_pedestrian(world)
+    if walker is None:
+        return None
+
+    walker_tf = walker.get_transform()
+    bbox = walker.bounding_box
+    # Actor location is the bounding box origin; bbox.location is the center offset
+    head_top_z = walker_tf.location.z + bbox.location.z + bbox.extent.z
+    eye_z = head_top_z - PEDESTRIAN_EYE_OFFSET_FROM_TOP
+
+    rotation = carla.Rotation(
+        pitch=0.0,
+        yaw=walker_tf.rotation.yaw + PEDESTRIAN_YAW_OFFSET,
+        roll=0.0,
+    )
+    # Offset along the camera's viewing direction so the head mesh doesn't block the view
+    forward = rotation.get_forward_vector()
+    location = carla.Location(
+        x=walker_tf.location.x + forward.x * PEDESTRIAN_FORWARD_OFFSET,
+        y=walker_tf.location.y + forward.y * PEDESTRIAN_FORWARD_OFFSET,
+        z=eye_z,
+    )
+    print(f"Pedestrian actor {walker.id} ({walker.type_id}) start: {walker_tf.location}, "
+          f"eye height {eye_z - (head_top_z - 2 * bbox.extent.z):.2f} m")
+    return carla.Transform(location, rotation)
+
+
+def resolve_camera_transform(world, config):
+    source = config.get("source", "static")
+    transform = None
+
+    if source == "spectator":
+        transform = world.get_spectator().get_transform()
+    elif source == "pedestrian":
+        transform = get_pedestrian_pov_transform(world)
+        if transform is None:
+            print("Warning: No pedestrian found; using fallback location/rotation.")
+
+    if transform is None:
+        location = carla.Location(*config["location"])
+        rotation = carla.Rotation(
+            pitch=config["rotation"][0],
+            yaw=config["rotation"][1],
+            roll=config["rotation"][2],
+        )
+        transform = carla.Transform(location, rotation)
+
+    return transform
 
 ### Image Callback
 def make_image_callback(image_queue):
@@ -102,19 +189,7 @@ def main():
         for config in CAMERA_CONFIGS:
             camera_name = config["name"]
 
-            location = carla.Location(
-                x=config["location"][0],
-                y=config["location"][1],
-                z=config["location"][2]
-            )
-
-            rotation = carla.Rotation(
-                pitch=config["rotation"][0],
-                yaw=config["rotation"][1],
-                roll=config["rotation"][2]
-            )
-
-            transform = carla.Transform(location, rotation)
+            transform = resolve_camera_transform(world, config)
 
             image_queue = queue.Queue(maxsize=IMAGE_QUEUE_SIZE)
             
