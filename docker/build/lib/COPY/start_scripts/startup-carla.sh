@@ -37,6 +37,16 @@ case "$VUG_CARLA_QUALITY_LEVEL" in
         ;;
 esac
 
+# Offscreen rendering: CARLA opens no spectator window, but camera sensors still render.
+# (Do NOT use the world setting no_rendering_mode for this -- it also blanks camera sensors.)
+carla_offscreen_arg=""
+if [[ "${VUG_CARLA_RENDER_OFFSCREEN:-false}" == "true" ]]; then
+    echo "CARLA RENDERING OFFSCREEN (NO SPECTATOR WINDOW)"
+    carla_offscreen_arg="-RenderOffScreen"
+else
+    echo "CARLA RENDERING TO SPECTATOR WINDOW"
+fi
+
 # TFHRC needs a new digital twin for UE5
 if [[ "$VUG_CARLA_MAP_NAME" == "TFHRC" ]]; then
     CARLA_LOCATION="/home/CARLA_TFHRC"
@@ -52,7 +62,7 @@ fi
 
 echo "STARTING CARLA"
 
-setsid "$CARLA_BIN" $carla_graphics_quality_arg -nosound &
+setsid "$CARLA_BIN" $carla_graphics_quality_arg $carla_offscreen_arg -nosound &
 CARLA_PID=$!
 
 cleanup() {
