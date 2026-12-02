@@ -42,7 +42,7 @@ CAMERA_CONFIGS = [
     {
         "name": "Camera 2 - Pedestrian POV (Town10)",
         "source": "static",
-        "location": (-39.108028,36.549194,2.202435),
+        "location": (-37.645889,36.214305,2.202435),
         "rotation": (-0.835117,167.099457,0.0),
     },
 ]
