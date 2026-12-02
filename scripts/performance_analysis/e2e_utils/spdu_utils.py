@@ -257,3 +257,101 @@ def unsecured_payload(spdu: bytes) -> bytes | None:
                 return None
             return spdu[start:start + length]
     return None
+
+
+def _wsm_data_at(payload: bytes, start: int) -> bytes | None:
+    """Parse a WSMP N-header + T-header at `start`; return the WSM data or None.
+
+    Supports N-header extensions (option indicator set, e.g. channel, data rate and
+    transmit power) and TPID 0 (PSID only). The declared WSM length must cover exactly
+    the remaining bytes.
+    """
+    if start >= len(payload):
+        return None
+    first = payload[start]
+    if first & 0x07 != PROTOCOL_VERSION_3:
+        return None
+    cursor = start + 1
+    if first & 0x08:  # option indicator: N-header extensions follow
+        decoded = _coer_length(payload, cursor)
+        if decoded is None:
+            return None
+        count, cursor = decoded
+        for _ in range(count):
+            cursor += 1  # extension element ID
+            decoded = _coer_length(payload, cursor)
+            if decoded is None:
+                return None
+            length, cursor = decoded
+            cursor += length
+    if cursor >= len(payload) or payload[cursor] != 0:  # TPID 0 only
+        return None
+    cursor += 1
+
+    decoded = decode_psid(payload, cursor)
+    if decoded is None:
+        return None
+    cursor += decoded[1]
+    if cursor >= len(payload):
+        return None
+    length_octet = payload[cursor]
+    if length_octet < 0x80:
+        wsm_length, cursor = length_octet, cursor + 1
+    else:
+        if cursor + 2 > len(payload):
+            return None
+        wsm_length = ((length_octet & 0x7F) << 8) | payload[cursor + 1]
+        cursor += 2
+    if wsm_length == 0 or len(payload) - cursor != wsm_length:
+        return None
+    return payload[cursor:]
+
+
+def wsm_data(payload: bytes) -> bytes | None:
+    """Return the WSM data after a WSMP header, whatever it carries (e.g. a bare J2735 frame).
+
+    The header must start within the first WSMP_PREFIX_SCAN bytes or right after a WSMP
+    EtherType, and its declared WSM length must cover exactly the remaining bytes.
+    """
+    starts = list(range(min(WSMP_PREFIX_SCAN, len(payload))))
+    index = payload.find(WSMP_ETHERTYPE)
+    while index >= 0:
+        starts.append(index + 2)
+        index = payload.find(WSMP_ETHERTYPE, index + 1)
+    for start in starts:
+        data = _wsm_data_at(payload, start)
+        if data is not None:
+            return data
+    return None
+
+
+def application_data(payload: bytes) -> tuple[bytes, str]:
+    """Return the application data a payload carries, independent of how it is wrapped.
+
+    Proxies may forward a message differently from how the DUT sent it, e.g. a WSMP
+    frame with an unsecured 1609.2 SPDU in, a WSMP frame with the bare J2735 frame out.
+    This returns the same bytes for both.
+
+    Returns:
+        (data, kind), where kind is
+        "unsecured": the data embedded in an unsecured or signed SPDU (unsecured_payload);
+        "spdu": an SPDU whose data cannot be extracted (e.g. encrypted), returned whole;
+        "wsm": the WSM data of a WSMP frame that carries no 1609.2 SPDU;
+        "raw": the payload unchanged, when none of the above is found.
+    """
+    info = locate_spdu(payload)
+    if info.recognised and info.anchored:
+        spdu = spdu_bytes(payload, info)
+        data = unsecured_payload(spdu)
+        if data is not None:
+            return data, "unsecured"
+        return spdu, "spdu"
+    data = wsm_data(payload)
+    if data is not None:
+        # An SPDU behind a WSMP header that locate_spdu does not parse (e.g. one
+        # with N-header extensions)
+        if len(data) >= 2 and data[0] == PROTOCOL_VERSION_3 and data[1] in CONTENT_CHOICES:
+            inner = unsecured_payload(data)
+            return (inner, "unsecured") if inner is not None else (data, "spdu")
+        return data, "wsm"
+    return payload, "raw"

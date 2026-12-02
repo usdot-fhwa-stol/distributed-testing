@@ -10,12 +10,12 @@ import pandas as pd
 from j2735_202409 import MessageFrame
 
 from analysis_pcap import DIRECTIONS, DUT1_TO_DUT2, DUT2_TO_DUT1, get_pcap_root, get_pcaps
-from analysis_spdu_chain import load_signed_spdus
+from analysis_message_chain import MATCH_AUTO, MATCH_MODES, load_spdus, message_key
 from pcap_frames import parse_frame, read_pcap
 from plots_and_summaries import plot_bsm_track
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from e2e_utils.spdu_utils import locate_spdu, signature_key, spdu_bytes, unsecured_payload  # noqa: E402
+from e2e_utils.spdu_utils import application_data  # noqa: E402
 
 # direction -> (sender capture, receiver capture, output subdirectory, plot title)
 BSM_ROUTES = {
@@ -41,26 +41,20 @@ HEADING_UNAVAILABLE = 28800
 EARTH_RADIUS_M = 6371008.8
 
 
-def extract_j2735(payload: bytes) -> tuple[bytes, str | None] | None:
-    """Return (J2735 UPER bytes, signature hex or None) carried by a payload.
+def extract_j2735(payload: bytes, mode: str = MATCH_AUTO) -> tuple[bytes, str | None] | None:
+    """Return (J2735 UPER bytes, matching key or None) carried by a payload.
 
-    Handles unsecured SPDUs and signed SPDUs with an embedded payload; returns None
-    when no supported SPDU is found.
+    The J2735 frame is the application data of the payload
+    (spdu_utils.application_data): embedded in an unsecured or signed SPDU, or carried
+    bare in a WSMP frame. Returns None for anything else. The key comes from
+    analysis_message_chain.message_key (signature, or payload hash as fallback); it is
+    None when `mode` cannot key the message (e.g. an unsigned BSM in "signature" mode).
     """
-    spdu_info = locate_spdu(payload)
-    if not (spdu_info.recognised and spdu_info.anchored):
+    j2735, kind = application_data(payload)
+    if kind not in ("unsecured", "wsm"):
         return None
-    if spdu_info.content_choice not in ("signedData", "unsecuredData"):
-        return None
-
-    spdu = spdu_bytes(payload, spdu_info)
-    j2735 = unsecured_payload(spdu)
-    if j2735 is None:
-        return None
-    if not spdu_info.is_signed:
-        return j2735, None
-    signature = signature_key(spdu)
-    return (j2735, signature) if signature is not None else None
+    key, _ = message_key(payload, mode)
+    return j2735, key.key if key is not None else None
 
 
 def _scaled(value: int, scale: float, unavailable: int) -> float | None:
@@ -89,24 +83,30 @@ def decode_bsm(uper: bytes) -> dict | None:
     }
 
 
-def sent_signatures(path: Path) -> set[str]:
-    """Return the signatures of the signed SPDUs sent by the capturing host."""
-    sent, _ = load_signed_spdus(path, lambda frame: frame.outgoing is not False)
+def sent_keys(path: Path, mode: str = MATCH_AUTO) -> set[str]:
+    """Return the matching keys of the messages sent by the capturing host."""
+    sent, _ = load_spdus(path, lambda frame: frame.outgoing is not False, mode)
     return set(sent)
 
 
-def load_received_bsms(path: Path, signatures: set[str] | None = None) -> pd.DataFrame:
-    """Decode the BSMs received in a capture, keeping one row per signed message.
+def load_received_bsms(
+    path: Path,
+    keys: set[str] | None = None,
+    mode: str = MATCH_AUTO,
+) -> pd.DataFrame:
+    """Decode the BSMs received in a capture, keeping one row per message.
 
-    Frames the capturing host sent are skipped. Signed messages captured more than
-    once are reduced to their first copy, with the count kept in ``copies``.
+    Frames the capturing host sent are skipped. Messages captured more than once
+    (same matching key) are reduced to their first copy, with the count kept in
+    ``copies``.
 
     Args:
         path: Capture taken on the receiving device.
-        signatures: If given, keep only signed BSMs with one of these signatures.
+        keys: If given, keep only BSMs with one of these matching keys.
+        mode: Match mode passed to analysis_message_chain.message_key.
 
     Returns:
-        One row per BSM with timestamp, src, signature, copies and the BSM core fields.
+        One row per BSM with timestamp, src, match_key, copies and the BSM core fields.
     """
     rows: list[dict] = []
     first_row: dict[str, dict] = {}
@@ -115,25 +115,25 @@ def load_received_bsms(path: Path, signatures: set[str] | None = None) -> pd.Dat
         info = parse_frame(frame, linktype)
         if not info.payload or info.outgoing:
             continue
-        extracted = extract_j2735(info.payload)
+        extracted = extract_j2735(info.payload, mode)
         if extracted is None:
             continue
-        uper, signature = extracted
-        if signatures is not None and signature not in signatures:
+        uper, key = extracted
+        if keys is not None and key not in keys:
             continue
 
-        if signature is not None and signature in first_row:
-            first_row[signature]["copies"] += 1
+        if key is not None and key in first_row:
+            first_row[key]["copies"] += 1
             continue
         bsm = decode_bsm(uper)
         if bsm is None:
             continue
 
         row = {"timestamp": timestamp, "src": ",".join(sorted(map(str, info.src))),
-               "signature": signature, "copies": 1, **bsm}
+               "match_key": key, "copies": 1, **bsm}
         rows.append(row)
-        if signature is not None:
-            first_row[signature] = row
+        if key is not None:
+            first_row[key] = row
 
     return pd.DataFrame(rows)
 
@@ -155,7 +155,8 @@ def analyze_capture(
     pcap_path: Path,
     output_dir: Path,
     title: str,
-    signatures: set[str] | None = None,
+    keys: set[str] | None = None,
+    mode: str = MATCH_AUTO,
 ) -> pd.DataFrame:
     """Write bsm_positions.csv and bsm_gps_track.png for the BSMs received in one capture.
 
@@ -163,9 +164,10 @@ def analyze_capture(
         pcap_path: Capture taken on the receiving device.
         output_dir: Directory for the outputs.
         title: Plot title.
-        signatures: If given, keep only signed BSMs with one of these signatures.
+        keys: If given, keep only BSMs with one of these matching keys.
+        mode: Match mode (signature first with payload fallback by default).
     """
-    bsms = load_received_bsms(pcap_path, signatures)
+    bsms = load_received_bsms(pcap_path, keys, mode)
     if bsms.empty or bsms[["lat_deg", "lon_deg"]].dropna().empty:
         logging.warning("No BSMs with a position received in %s", pcap_path)
         return bsms
@@ -190,6 +192,7 @@ def run_bsm_gps_analysis(
     input_dir: Path,
     results_dir: Path,
     directions: tuple[str, ...] = DIRECTIONS,
+    match_mode: str = MATCH_AUTO,
 ) -> int:
     """Plot the positions of the BSMs one DUT sent and the other received, for each direction.
 
@@ -213,7 +216,7 @@ def run_bsm_gps_analysis(
             continue
         try:
             analyze_capture(captures[receiver], results_dir / output_subdir, title=title,
-                            signatures=sent_signatures(captures[sender]))
+                            keys=sent_keys(captures[sender], match_mode), mode=match_mode)
         except Exception:
             logging.exception("BSM GPS analysis %s -> %s failed for run %s",
                               sender, receiver, input_dir.name)
@@ -231,11 +234,15 @@ def main() -> int:
                         help="Capture taken on the receiving device (e.g. DUT 2).")
     parser.add_argument("--output-dir", type=Path, required=True, help="Directory for the CSV and plot.")
     parser.add_argument("--title", default=PLOT_TITLE, help="Plot title.")
+    parser.add_argument("--match-mode", choices=MATCH_MODES, default=MATCH_AUTO,
+                        help="Match by signature, falling back to payload (auto, default), "
+                             "by signature only, or by payload only.")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     bsms = analyze_capture(args.receiver_pcap, args.output_dir, title=args.title,
-                           signatures=sent_signatures(args.sender_pcap))
+                           keys=sent_keys(args.sender_pcap, args.match_mode),
+                           mode=args.match_mode)
     return 0 if not bsms.empty else 1
 
 

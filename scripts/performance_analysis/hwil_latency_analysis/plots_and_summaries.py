@@ -228,7 +228,7 @@ def create_plots_and_report(
 
     return summary
 
-# SPDU chain plots. Stage colours follow a fixed categorical order; the reference
+# Message chain plots. Stage colours follow a fixed categorical order; the reference
 # stage (0 ms) is drawn in neutral ink.
 CHAIN_REFERENCE_COLOR = "#52514e"
 CHAIN_STAGE_COLORS = ("#2a78d6", "#eb6834", "#1baf7a")
@@ -310,7 +310,7 @@ def plot_chain_e2e_histogram(
     """Save a histogram of reference-to-last-stage latency with a boxplot (outliers shown) above it.
 
     Args:
-        table: Output of analysis_spdu_chain.match_chain.
+        table: Output of analysis_message_chain.match_chain.
         output_dir: Directory for spdu_e2e_latency.png.
         labels: Ordered stage -> label, reference stage first.
         colors: Optional downstream stage -> colour.
@@ -363,7 +363,7 @@ def plot_chain_stage_boxplot(
     """Save a horizontal boxplot (outliers shown) of latency from the reference stage, one box per stage.
 
     Args:
-        table: Output of analysis_spdu_chain.match_chain.
+        table: Output of analysis_message_chain.match_chain.
         output_dir: Directory for spdu_latency_by_stage.png.
         labels: Ordered stage -> label, reference stage first.
         colors: Optional downstream stage -> colour.
@@ -405,7 +405,7 @@ def plot_chain_per_message(
     reached the last stage are sorted by their highest latency and placed last.
 
     Args:
-        table: Output of analysis_spdu_chain.match_chain.
+        table: Output of analysis_message_chain.match_chain.
         output_dir: Directory for spdu_latency_per_message.png.
         labels: Ordered stage -> label, reference stage first.
         colors: Optional downstream stage -> colour.

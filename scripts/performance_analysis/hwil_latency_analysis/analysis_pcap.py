@@ -173,7 +173,9 @@ def decode_pcap(
     output_directory.mkdir(parents=True)
 
     logging.info("Decoding %s", pcap_name)
-    pcap_decoder.decode_pcap(pcap_path, output_directory)
+    # Capture names end in _tx or _rx: keep only frames sent / received by the host
+    direction = pcap_name.rsplit("_", 1)[-1]
+    pcap_decoder.decode_pcap(pcap_path, output_directory, direction=direction)
 
     return decoded_log.resolve()
 

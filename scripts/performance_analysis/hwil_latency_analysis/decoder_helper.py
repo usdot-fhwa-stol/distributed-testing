@@ -79,11 +79,13 @@ def formatFileName(file: str) -> str:
     filename = 'decoded_' + file.replace('.pcap', '.log')
     return filename
 
-def extract_packets(pcap_file: str) -> dict[float, list[str]]:
+def extract_packets(pcap_file: str, frame_numbers: set[int] | None = None) -> dict[float, list[str]]:
     """Extract hex payloads from a PCAP with their timestamps.
 
     Parameters:
         pcap_file (str): The path to the PCAP file.
+        frame_numbers (set[int] | None): If given, keep only these frames (1-based
+            frame numbers, as Wireshark numbers them).
 
     Returns:
         dict[float, list[str]]: Mapping of packet timestamps to lists of hex payloads.
@@ -127,6 +129,10 @@ def extract_packets(pcap_file: str) -> dict[float, list[str]]:
     )
     try:
         for packet in capture:
+            # The display filter skips packets but keeps their original frame numbers
+            if frame_numbers is not None and int(packet.number) not in frame_numbers:
+                continue
+
             # Use pyshark-provided timestamp
             try:
                 ts = float(packet.sniff_timestamp)

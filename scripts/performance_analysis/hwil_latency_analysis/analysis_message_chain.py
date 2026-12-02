@@ -1,5 +1,10 @@
-"""Measure per-message latency along a chain of PCAP captures by matching 1609.2 signatures."""
+"""Measure per-message latency along a chain of PCAP captures.
 
+Messages are matched across captures by their IEEE 1609.2 signature when they carry a
+supported one, and otherwise by a hash of their payload bytes (see message_key).
+"""
+
+import hashlib
 import logging
 import sys
 from collections import Counter, defaultdict
@@ -22,7 +27,7 @@ from plots_and_summaries import (
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from e2e_utils.spdu_utils import locate_spdu, signature_key, spdu_bytes  # noqa: E402
+from e2e_utils.spdu_utils import application_data, locate_spdu, signature_key, spdu_bytes  # noqa: E402
 
 STAGE_LABELS = {
     "dut_1_tx": "DUT1 tx",
@@ -35,6 +40,12 @@ STAGE_LABELS = {
     "dut_1_rx": "DUT1 rx",
 }
 ANOMALY_EXAMPLES = 3
+
+# How messages are matched across captures
+MATCH_AUTO = "auto"            # signature when available, payload otherwise
+MATCH_SIGNATURE = "signature"  # signed SPDUs with a supported signature only
+MATCH_PAYLOAD = "payload"      # payload bytes for every message
+MATCH_MODES = (MATCH_AUTO, MATCH_SIGNATURE, MATCH_PAYLOAD)
 
 Keep = Callable[[FrameInfo], bool]
 
@@ -101,10 +112,26 @@ def endpoint_of(stage: str) -> str:
 
 @dataclass(frozen=True)
 class SpduRecord:
-    """One captured copy of a signed SPDU; psid comes from the WSMP header (None if absent)."""
+    """One captured copy of a message.
+
+    spdu is the hex of the matched content (the signed 1609.2 SPDU, or the application
+    data for payload matches); psid comes from the WSMP header (None if absent); match_by is
+    "signature" or "payload".
+    """
 
     timestamp: float
     spdu: str
+    psid: int | None
+    match_by: str = MATCH_SIGNATURE
+
+
+@dataclass(frozen=True)
+class MessageKey:
+    """How one captured message is identified across captures."""
+
+    key: str
+    match_by: str
+    content: bytes
     psid: int | None
 
 
@@ -171,18 +198,51 @@ def _fmt_addresses(addresses: set[Address]) -> str:
     return "{" + ", ".join(sorted(map(str, addresses))) + "}"
 
 
-def load_signed_spdus(path: Path, keep: Keep) -> tuple[dict[str, list[SpduRecord]], int]:
-    """Read the signed SPDUs of the frames that pass `keep`, grouped by signature.
+def message_key(payload: bytes, mode: str = MATCH_AUTO) -> tuple[MessageKey | None, str]:
+    """Return the matching key of one message, or (None, reason) if it cannot be matched.
 
-    SPDUs whose signature is not ECDSA NIST P-256 (x-only or compressed) are skipped
-    and counted in a warning.
+    A signed SPDU with an ECDSA NIST P-256 signature (x-only or compressed) is keyed
+    "sig:<r||s hex>" unless mode is "payload". Any other message is keyed
+    "payload:<sha256>" of its application data (spdu_utils.application_data): the
+    J2735 frame inside an unsecured SPDU, the WSM data of a WSMP frame without an
+    SPDU, and so on. Proxies may strip or add the 1609.2 wrapper when forwarding, so
+    the key is the same in every capture. Mode "signature" skips these messages.
 
     Returns:
-        (signature -> copies sorted by timestamp, number of frames dropped by `keep`).
+        (key, "") or (None, reason) with reason "unsupported_signature" or "unsigned".
     """
-    by_signature: defaultdict[str, list[SpduRecord]] = defaultdict(list)
+    spdu_info = locate_spdu(payload)
+    anchored = spdu_info.recognised and spdu_info.anchored
+    content = spdu_bytes(payload, spdu_info) if anchored else payload
+    psid = spdu_info.psid if anchored else None
+
+    if mode != MATCH_PAYLOAD and anchored and spdu_info.is_signed:
+        signature = signature_key(content)
+        if signature is not None:
+            return MessageKey(f"sig:{signature}", MATCH_SIGNATURE, content, psid), ""
+        if mode == MATCH_SIGNATURE:
+            return None, "unsupported_signature"
+    elif mode == MATCH_SIGNATURE:
+        return None, "unsigned"
+
+    data, _ = application_data(payload)
+    digest = hashlib.sha256(data).hexdigest()
+    return MessageKey(f"payload:{digest}", MATCH_PAYLOAD, data, psid), ""
+
+
+def load_spdus(
+    path: Path,
+    keep: Keep,
+    mode: str = MATCH_AUTO,
+) -> tuple[dict[str, list[SpduRecord]], int]:
+    """Read the messages of the frames that pass `keep`, grouped by matching key.
+
+    Returns:
+        (key -> copies sorted by timestamp, number of frames dropped by `keep`).
+    """
+    by_key: defaultdict[str, list[SpduRecord]] = defaultdict(list)
     n_dropped = 0
-    n_unsupported = 0
+    skipped: Counter = Counter()
 
     for timestamp, frame, linktype in read_pcap(path):
         info = parse_frame(frame, linktype)
@@ -192,22 +252,26 @@ def load_signed_spdus(path: Path, keep: Keep) -> tuple[dict[str, list[SpduRecord
             n_dropped += 1
             continue
 
-        spdu_info = locate_spdu(info.payload)
-        if not (spdu_info.anchored and spdu_info.is_signed):
+        key, reason = message_key(info.payload, mode)
+        if key is None:
+            skipped[reason] += 1
             continue
-        spdu = spdu_bytes(info.payload, spdu_info)
-        signature = signature_key(spdu)
-        if signature is None:
-            n_unsupported += 1
-            continue
-        by_signature[signature].append(SpduRecord(timestamp, spdu.hex(), spdu_info.psid))
+        by_key[key.key].append(SpduRecord(timestamp, key.content.hex(), key.psid, key.match_by))
 
-    if n_unsupported:
+    if skipped["unsupported_signature"]:
         logging.warning("%s: skipped %d signed SPDUs with an unsupported signature format",
-                        path.name, n_unsupported)
-    for copies in by_signature.values():
+                        path.name, skipped["unsupported_signature"])
+    if skipped["unsigned"]:
+        logging.info("%s: skipped %d messages without a signature (match mode %s)",
+                     path.name, skipped["unsigned"], mode)
+    for copies in by_key.values():
         copies.sort(key=lambda record: record.timestamp)
-    return dict(by_signature), n_dropped
+    return dict(by_key), n_dropped
+
+
+def match_by_counts(records: dict[str, list[SpduRecord]]) -> Counter:
+    """Count unique keys per match method ("signature" / "payload")."""
+    return Counter(copies[0].match_by for copies in records.values())
 
 
 def find_anomalies(row: dict, reference: str, downstream: tuple[str, ...]) -> list[str]:
@@ -215,7 +279,8 @@ def find_anomalies(row: dict, reference: str, downstream: tuple[str, ...]) -> li
 
     Tags: ``missing:<stage>`` (never captured), ``negative:<stage>`` (captured before
     the reference send), ``order:<a>><b>`` (captured before an earlier stage) and
-    ``spdu_mismatch:<stage>`` (same signature, different SPDU bytes).
+    ``spdu_mismatch:<stage>`` (same signature, different SPDU bytes; never raised for
+    payload matches, whose bytes are equal by definition).
     """
     tags = []
     prev_stage, prev_t = reference, row[f"t_{reference}"]
@@ -237,28 +302,29 @@ def find_anomalies(row: dict, reference: str, downstream: tuple[str, ...]) -> li
 
 
 def match_chain(stages: dict[str, dict[str, list[SpduRecord]]], chain: Chain) -> pd.DataFrame:
-    """Match every reference signature to its earliest copy at each downstream stage.
+    """Match every reference message to its earliest copy at each downstream stage.
 
     No ordering in time is assumed; time inconsistencies are reported by find_anomalies.
 
     Returns:
-        One row per reference signature, sorted by reference send time, with columns
-        signature, psid, spdu_hex, t_<stage>, lat_<stage>_ms, n_<stage> and anomalies.
+        One row per reference matching key, sorted by reference send time, with columns
+        match_key, match_by, psid, spdu_hex, t_<stage>, lat_<stage>_ms, n_<stage> and
+        anomalies.
     """
     reference = chain.reference
     downstream = tuple(stage for stage in chain.downstream if stage in stages)
     rows = []
-    for signature, copies in stages[reference].items():
+    for key, copies in stages[reference].items():
         sent = copies[0]
-        row = {"signature": signature, "psid": sent.psid, "spdu_hex": sent.spdu,
-               f"t_{reference}": sent.timestamp}
+        row = {"match_key": key, "match_by": sent.match_by, "psid": sent.psid,
+               "spdu_hex": sent.spdu, f"t_{reference}": sent.timestamp}
         for stage in downstream:
-            first = stages[stage].get(signature, [None])[0]
+            first = stages[stage].get(key, [None])[0]
             row[f"t_{stage}"] = first.timestamp if first else None
             row[f"lat_{stage}_ms"] = (first.timestamp - sent.timestamp) * 1000 if first else None
             row[f"spdu_{stage}"] = first.spdu if first else None
         for stage in (reference, *downstream):
-            row[f"n_{stage}"] = len(stages[stage].get(signature, []))
+            row[f"n_{stage}"] = len(stages[stage].get(key, []))
         row["anomalies"] = ";".join(find_anomalies(row, reference, downstream))
         rows.append(row)
 
@@ -295,6 +361,8 @@ def summarize(table: pd.DataFrame, chain: Chain, run_name: str) -> pd.DataFrame:
 
         summary.update({
             "sent": len(table),
+            "sent_by_signature": int((table["match_by"] == MATCH_SIGNATURE).sum()),
+            "sent_by_payload": int((table["match_by"] == MATCH_PAYLOAD).sum()),
             "missing": counts[f"missing:{stage}"],
             "negative": counts[f"negative:{stage}"],
             "out_of_order": sum(n for tag, n in counts.items()
@@ -306,33 +374,33 @@ def summarize(table: pd.DataFrame, chain: Chain, run_name: str) -> pd.DataFrame:
 
 
 def repeats_table(stages: dict[str, dict[str, list[SpduRecord]]], reference: str) -> pd.DataFrame:
-    """List reference signatures captured more than once at any stage, with every timestamp."""
+    """List reference messages captured more than once at any stage, with every timestamp."""
     rows = []
-    for signature, sent in stages[reference].items():
-        copies = {stage: stages[stage].get(signature, []) for stage in stages}
+    for key, sent in stages[reference].items():
+        copies = {stage: stages[stage].get(key, []) for stage in stages}
         if all(len(c) <= 1 for c in copies.values()):
             continue
-        row = {"signature": signature, f"t_{reference}": sent[0].timestamp}
+        row = {"match_key": key, "match_by": sent[0].match_by, f"t_{reference}": sent[0].timestamp}
         row.update({f"n_{stage}": len(c) for stage, c in copies.items()})
         row.update({f"timestamps_{stage}": ";".join(f"{r.timestamp:.6f}" for r in c)
                     for stage, c in copies.items()})
         rows.append(row)
     if not rows:
-        return pd.DataFrame(columns=["signature"])
+        return pd.DataFrame(columns=["match_key"])
     return pd.DataFrame(rows).sort_values(f"t_{reference}", ignore_index=True)
 
 
 def log_anomalies(table: pd.DataFrame) -> None:
-    """Log each anomaly tag's count with a few example signatures."""
+    """Log each anomaly tag's count with a few example matching keys."""
     counts = anomaly_counts(table)
     if not counts:
         logging.info("No matching anomalies")
         return
     for tag, count in sorted(counts.items()):
         examples = table.loc[table["anomalies"].str.split(";").apply(lambda tags: tag in tags),
-                             "signature"].head(ANOMALY_EXAMPLES)
+                             "match_key"].head(ANOMALY_EXAMPLES)
         logging.warning("Anomaly %s: %d (e.g. %s)", tag, count,
-                        ", ".join(s[:16] for s in examples))
+                        ", ".join(key[:24] for key in examples))
 
 
 def find_chain_captures(pcap_root: Path, chain: Chain) -> tuple[dict[str, Path], bool]:
@@ -362,8 +430,9 @@ def analyze_chain(
     results_dir: Path,
     run_name: str,
     overrides: ChainFilters,
+    match_mode: str = MATCH_AUTO,
 ) -> bool:
-    """Match one chain's signed SPDUs and write its reports and plots.
+    """Match one chain's messages and write its reports and plots.
 
     Stages whose capture is missing or unreadable are left out; reports are written
     as long as the reference and at least one downstream stage are readable.
@@ -374,7 +443,7 @@ def analyze_chain(
     captures, failed = find_chain_captures(pcap_root, chain)
     present = [stage for stage in chain.downstream if stage in captures]
     if chain.reference not in captures or not present:
-        logging.info("Skipping SPDU chain %s: need %s and at least one of %s",
+        logging.info("Skipping message chain %s: need %s and at least one of %s",
                      chain.name, chain.reference, ", ".join(chain.downstream))
         return failed
 
@@ -385,7 +454,7 @@ def analyze_chain(
             continue
         keep, description = filters[stage]
         try:
-            stages[stage], n_dropped = load_signed_spdus(captures[stage], keep)
+            stages[stage], n_dropped = load_spdus(captures[stage], keep, match_mode)
         except Exception:
             if stage == chain.reference:
                 raise
@@ -393,18 +462,28 @@ def analyze_chain(
                               stage, chain.name, captures[stage])
             failed = True
             continue
-        logging.info("%s: %d signed SPDUs, %d unique signatures (kept %s; dropped %d frames)",
+        by = match_by_counts(stages[stage])
+        logging.info("%s: %d messages, %d unique (%d by signature, %d by payload; "
+                     "kept %s; dropped %d frames)",
                      stage, sum(map(len, stages[stage].values())), len(stages[stage]),
-                     description, n_dropped)
+                     by[MATCH_SIGNATURE], by[MATCH_PAYLOAD], description, n_dropped)
 
     if len(stages) < 2:
-        logging.warning("Skipping SPDU chain %s: no readable downstream capture", chain.name)
+        logging.warning("Skipping message chain %s: no readable downstream capture", chain.name)
         return True
 
     table = match_chain(stages, chain)
     if table.empty:
-        logging.warning("No signed SPDUs found in %s", captures[chain.reference])
+        logging.warning("No matchable messages (match mode %s) found in %s",
+                        match_mode, captures[chain.reference])
         return failed
+
+    resent = int((table[f"n_{chain.reference}"] > 1).sum())
+    if resent:
+        logging.warning("%s: %d message(s) were sent more than once with identical %s; each "
+                        "is matched at its first copy (see spdu_repeats.csv)",
+                        chain.reference, resent,
+                        "content" if (table["match_by"] == MATCH_PAYLOAD).any() else "signature")
 
     output_dir = results_dir / chain.output_subdir
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -425,13 +504,14 @@ def analyze_chain(
     return failed
 
 
-def run_spdu_chain_analysis(
+def run_message_chain_analysis(
     input_dir: Path,
     results_dir: Path,
     overrides: ChainFilters | None = None,
     directions: tuple[str, ...] = DIRECTIONS,
+    match_mode: str = MATCH_AUTO,
 ) -> int:
-    """Match signed SPDUs across the chain captures of one run, for each direction.
+    """Match messages across the chain captures of one run, for each direction.
 
     Returns:
         0 on success or when the run has no chain captures, 1 if any capture could
@@ -439,17 +519,17 @@ def run_spdu_chain_analysis(
     """
     pcap_root = get_pcap_root(input_dir)
     if pcap_root is None:
-        logging.info("Skipping SPDU chain analysis because the PCAP directory is missing")
+        logging.info("Skipping message chain analysis because the PCAP directory is missing")
         return 0
 
     analysis_failed = False
     for direction in directions:
         chain = CHAINS[direction]
         try:
-            analysis_failed |= analyze_chain(chain, pcap_root, results_dir,
-                                             input_dir.name, overrides or ChainFilters())
+            analysis_failed |= analyze_chain(chain, pcap_root, results_dir, input_dir.name,
+                                             overrides or ChainFilters(), match_mode)
         except Exception:
-            logging.exception("SPDU chain %s analysis failed for run %s",
+            logging.exception("Message chain %s analysis failed for run %s",
                               chain.name, input_dir.name)
             analysis_failed = True
     return 1 if analysis_failed else 0
