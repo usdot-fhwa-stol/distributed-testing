@@ -98,7 +98,12 @@ RUN --mount=from=build,source=/home/dt_user/opt/TENA,target=/mnt/TENA,rw \
     chown -R dt_user:dt_user /home/dt_user/TENA
 
 # add the STOL APT repository
-RUN echo "deb [trusted=yes] http://s3.amazonaws.com/stol-apt-repository develop jammy" > /etc/apt/sources.list.d/stol-apt-repository.list
+RUN if [ ! -s /etc/ssl/certs/ca-certificates.crt ] || ! command -v curl >/dev/null 2>&1; then apt-get update && apt-get install -y ca-certificates curl; fi
+# Download the STOL APT public key from the shared actions repository.
+RUN curl -fsSL https://raw.githubusercontent.com/usdot-fhwa-stol/actions/main/add-stol-apt-repository/stol-apt-repository.gpg \
+        -o /usr/share/keyrings/stol-apt-repository.gpg && \
+    chmod a+r /usr/share/keyrings/stol-apt-repository.gpg
+RUN echo "deb [signed-by=/usr/share/keyrings/stol-apt-repository.gpg] https://s3.amazonaws.com/stol-apt-repository develop jammy" > /etc/apt/sources.list.d/stol-apt-repository.list
 RUN apt update --fix-missing && apt install stol-j2735-2024-carma-1
 
 USER dt_user
