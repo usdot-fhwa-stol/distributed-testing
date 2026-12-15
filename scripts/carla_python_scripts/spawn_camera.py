@@ -1,3 +1,4 @@
+import argparse
 import carla
 import cv2
 import numpy as np
@@ -22,8 +23,9 @@ CAMERA_SENSOR_TICK = 0.0
 IMAGE_QUEUE_SIZE = 2
 
 ### FPS Overlay
-# Draw an FPS readout in the corner of each camera window (toggle at runtime with F)
-SHOW_FPS = True
+# Draw an FPS readout in the corner of each camera window. Off by default; enable at
+# startup with --fps, or toggle at runtime with F
+SHOW_FPS = False
 # Window (seconds) over which FPS is averaged
 FPS_AVERAGE_WINDOW = 1.0
 
@@ -292,7 +294,19 @@ def draw_speed(frame, mph):
                 (255, 255, 255), thickness, cv2.LINE_AA)
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="Spawn CARLA cameras and display their feeds.")
+    parser.add_argument(
+        "--fps",
+        action="store_true",
+        default=SHOW_FPS,
+        help="show the FPS overlay on startup (toggle at runtime with F)",
+    )
+    return parser.parse_args()
+
+
 def main():
+    args = parse_args()
 
     if not CARLA_HOST:
         raise RuntimeError(
@@ -380,7 +394,7 @@ def main():
         print("Waiting for camera images...")
         print("Press Q or ESC to exit, F to toggle the FPS overlay.\n")
 
-        show_fps = SHOW_FPS
+        show_fps = args.fps
 
         # Track vehicle speeds from each world tick's snapshot (no extra server calls per frame)
         speed_actor_ids = {c["speed_actor_id"] for c in cameras if c["speed_actor_id"] is not None}
