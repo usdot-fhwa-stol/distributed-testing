@@ -116,12 +116,13 @@ class SpduRecord:
 
     spdu is the hex of the matched content (the signed 1609.2 SPDU, or the application
     data for payload matches); psid comes from the WSMP header (None if absent); match_by is
-    "signature" or "payload".
+    "signature" or "payload"; stage identifies the capture stage.
     """
 
     timestamp: float
     spdu: str
     psid: int | None
+    stage: str
     match_by: str = MATCH_SIGNATURE
 
 
@@ -233,6 +234,7 @@ def message_key(payload: bytes, mode: str = MATCH_AUTO) -> tuple[MessageKey | No
 def load_spdus(
     path: Path,
     keep: Keep,
+    stage: str,
     mode: str = MATCH_AUTO,
 ) -> tuple[dict[str, list[SpduRecord]], int]:
     """Read the messages of the frames that pass `keep`, grouped by matching key.
@@ -256,7 +258,7 @@ def load_spdus(
         if key is None:
             skipped[reason] += 1
             continue
-        by_key[key.key].append(SpduRecord(timestamp, key.content.hex(), key.psid, key.match_by))
+        by_key[key.key].append(SpduRecord(timestamp, key.content.hex(), key.psid, stage, key.match_by))
 
     if skipped["unsupported_signature"]:
         logging.warning("%s: skipped %d signed SPDUs with an unsupported signature format",
@@ -454,7 +456,7 @@ def analyze_chain(
             continue
         keep, description = filters[stage]
         try:
-            stages[stage], n_dropped = load_spdus(captures[stage], keep, match_mode)
+            stages[stage], n_dropped = load_spdus(captures[stage], keep, stage, match_mode)
         except Exception:
             if stage == chain.reference:
                 raise

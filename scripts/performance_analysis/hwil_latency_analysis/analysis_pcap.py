@@ -161,9 +161,30 @@ def decode_pcap(
     pcap_name: str,
     pcap_path: Path,
     decoded_root: Path,
-) -> Path:
-    """Decode one PCAP into its own output directory."""
+) -> Path | None:
+    """Decode one PCAP into its own output directory.
+
+    Returns None when the capture contains no packets.
+    """
     output_directory = decoded_root / pcap_name
+
+    # Check whether the PCAP contains at least one packet.
+    capture_info = decoder_helper.pyshark.FileCapture(
+        str(pcap_path),
+        keep_packets=False,
+    )
+    try:
+        first_packet = next(iter(capture_info), None)
+    finally:
+        capture_info.close()
+
+    if first_packet is None:
+        logging.warning(
+            "%s contains no packets; skipping decode",
+            pcap_name,
+        )
+        return None
+
     decoded_log = output_directory / decoder_helper.formatFileName(str(pcap_path))
 
     # Remove the previous output so every PCAP is decoded from scratch.
@@ -173,7 +194,8 @@ def decode_pcap(
     output_directory.mkdir(parents=True)
 
     logging.info("Decoding %s", pcap_name)
-    # Capture names end in _tx or _rx: keep only frames sent / received by the host
+
+    # Capture names end in _tx or _rx: keep only frames sent / received by the host.
     direction = pcap_name.rsplit("_", 1)[-1]
     pcap_decoder.decode_pcap(pcap_path, output_directory, direction=direction)
 
@@ -284,11 +306,15 @@ def run_pcap_analysis(
         for capture_name, capture_path in sorted(captures.items()):
             # Process one log at a time, mark a failure but dont stop analysis
             try:
-                decoded_logs[capture_name] = decode_pcap(
+                decoded_log = decode_pcap(
                     pcap_name=capture_name,
                     pcap_path=capture_path,
                     decoded_root=decoded_root,
                 )
+
+                if decoded_log is not None:
+                    decoded_logs[capture_name] = decoded_log
+
             except Exception:
                 logging.exception(
                     "Failed to decode %s",
