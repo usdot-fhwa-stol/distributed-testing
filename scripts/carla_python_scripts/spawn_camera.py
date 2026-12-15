@@ -97,6 +97,10 @@ VEHICLE_EYE_SIDE_OFFSET = -0.37
 VEHICLE_EYE_OFFSET_FROM_TOP = 0.25
 # Camera rotation relative to the vehicle heading (pitch, yaw, roll) in degrees
 VEHICLE_CAMERA_ROTATION = (0.0, 0.0, 0.0)
+# The vehicle (e.g. CARMA's, spawned by carma-carla-integration) can appear after this script
+# starts. Wait this long for it before using the static fallback camera (s).
+VEHICLE_WAIT_TIMEOUT_S = 120.0
+VEHICLE_WAIT_POLL_S = 1.0
 
 
 def find_pedestrian(world):
@@ -129,9 +133,24 @@ def find_vehicle(world):
     return vehicles[0]
 
 
+def wait_for_vehicle(world):
+    """Return the vehicle, polling for up to VEHICLE_WAIT_TIMEOUT_S if it is not spawned yet."""
+    vehicle = find_vehicle(world)
+    if vehicle is not None:
+        return vehicle
+
+    print(f"Waiting up to {VEHICLE_WAIT_TIMEOUT_S:.0f} s for a vehicle "
+          f"(role_name containing {VEHICLE_ROLE_NAME!r})...")
+    deadline = time.monotonic() + VEHICLE_WAIT_TIMEOUT_S
+    while vehicle is None and time.monotonic() < deadline:
+        time.sleep(VEHICLE_WAIT_POLL_S)
+        vehicle = find_vehicle(world)
+    return vehicle
+
+
 def get_vehicle_pov_transform(world):
     """Driver's-eye transform relative to the vehicle, plus the vehicle to attach to."""
-    vehicle = find_vehicle(world)
+    vehicle = wait_for_vehicle(world)
     if vehicle is None:
         return None, None
 
@@ -342,11 +361,13 @@ def main():
     cameras = []
     tick_callback_id = None
     try:
-        #Spawn Cameras
-        for config in CAMERA_CONFIGS:
-            camera_name = config["name"]
+        # Resolve every camera first: a vehicle POV camera may wait for its vehicle, and
+        # already-spawned cameras would show frozen windows meanwhile
+        resolved = [resolve_camera_transform(world, config) for config in CAMERA_CONFIGS]
 
-            transform, parent = resolve_camera_transform(world, config)
+        #Spawn Cameras
+        for config, (transform, parent) in zip(CAMERA_CONFIGS, resolved):
+            camera_name = config["name"]
 
             image_queue = queue.Queue(maxsize=IMAGE_QUEUE_SIZE)
             
