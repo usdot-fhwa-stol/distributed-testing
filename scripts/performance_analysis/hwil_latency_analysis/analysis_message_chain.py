@@ -9,7 +9,7 @@ import logging
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pandas as pd
@@ -116,14 +116,17 @@ class SpduRecord:
 
     spdu is the hex of the matched content (the signed 1609.2 SPDU, or the application
     data for payload matches); psid comes from the WSMP header (None if absent); match_by is
-    "signature" or "payload"; stage identifies the capture stage.
+    "signature" or "payload"; stage identifies the capture stage; src records the source
+    address or addresses observed in this frame.
     """
 
     timestamp: float
     spdu: str
     psid: int | None
     stage: str
+    src: frozenset[Address]
     match_by: str = MATCH_SIGNATURE
+    occurrence_type: str = "unclassified"
 
 
 @dataclass(frozen=True)
@@ -170,19 +173,9 @@ def derive_filters(
     else:
         filters[reference] = (lambda f: f.outgoing is not False, "outgoing frames")
 
-    if proxy_src:
-        filters[near_rx] = (lambda f, a=proxy_src: not f.src.isdisjoint(a),
-                            f"src in {_fmt_addresses(proxy_src)}")
-    elif far_tx in captures:
-        try:
-            excluded = capture_sources(captures[far_tx])
-            filters[near_rx] = (lambda f, a=excluded: f.src.isdisjoint(a),
-                                f"src not in {_fmt_addresses(excluded)}")
-        except Exception:
-            logging.exception("Could not read %s sources; keeping all %s frames", far_tx, near_rx)
-            filters[near_rx] = (lambda f: True, "all frames")
-    else:
-        filters[near_rx] = (lambda f: True, "all frames")
+    # Keep all near-proxy RX frames. Echo classification will be done
+    # later using message identity, rather than filtering by source address.
+    filters[near_rx] = (lambda f: True, "all frames")
 
     filters[far_tx] = (lambda f: True, "all frames")
 
@@ -258,7 +251,17 @@ def load_spdus(
         if key is None:
             skipped[reason] += 1
             continue
-        by_key[key.key].append(SpduRecord(timestamp, key.content.hex(), key.psid, stage, key.match_by))
+        
+        by_key[key.key].append(
+            SpduRecord(
+                timestamp=timestamp, 
+                spdu=key.content.hex(), 
+                psid=key.psid, 
+                stage=stage, 
+                src=frozenset(info.src),
+                match_by=key.match_by
+            )
+        )
 
     if skipped["unsupported_signature"]:
         logging.warning("%s: skipped %d signed SPDUs with an unsupported signature format",
@@ -274,6 +277,58 @@ def load_spdus(
 def match_by_counts(records: dict[str, list[SpduRecord]]) -> Counter:
     """Count unique keys per match method ("signature" / "payload")."""
     return Counter(copies[0].match_by for copies in records.values())
+
+def classify_proxy_echoes(
+    stages: dict[str, dict[str, list[SpduRecord]]],
+    chain: Chain,
+) -> int:
+    """Classify near-proxy RX occurrences that match far-proxy TX messages.
+    
+    An occurrence is classified as an echo when:
+    - Its message key also appears in the far-proxy TX capture
+    - Its source address overlaps a source address recorded in that TX capture.
+
+    All other near-proxy RX occurrences are classified as legitimate.
+
+    Returns the number of occurrences classified as echoes.
+    """
+    near_rx = chain.stages[1]
+    far_tx = chain.stages[2]
+
+    if near_rx not in stages or far_tx not in stages:
+        return 0
+
+    far_sources_by_key = {
+        key: frozenset(
+            address
+            for record in copies
+            for address in record.src
+        )
+        for key, copies in stages[far_tx].items()
+    }
+
+    echo_count = 0
+
+    for key, copies in stages[near_rx].items():
+        far_sources = far_sources_by_key.get(key, frozenset())
+
+        classified = []
+        for record in copies:
+            is_echo = bool(record.src & far_sources)
+
+            if is_echo:
+                echo_count += 1
+
+            classified.append(
+                replace(
+                    record,
+                    occurrence_type="echo" if is_echo else "legitimate",
+                )
+            )
+
+        stages[near_rx][key] = classified
+    
+    return echo_count
 
 
 def find_anomalies(row: dict, reference: str, downstream: tuple[str, ...]) -> list[str]:
