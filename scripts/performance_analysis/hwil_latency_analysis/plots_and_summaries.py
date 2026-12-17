@@ -473,7 +473,7 @@ def plot_chain_per_message_timeline(
 
     axis.set_ylim(*_chain_x_limits(table, downstream))
     padding = max((sent.max() - sent.min()) * 0.01, pd.Timedelta(seconds=1))
-    axis.set_xlim(sent.max() + padding, sent.min() - padding)  # earliest on top
+    axis.set_xlim(sent.min()-padding, sent.max()+padding)  # earliest on top
     axis.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M:%S"))
     _chain_style(axis)
     axis.grid(axis="x", visible=False)
