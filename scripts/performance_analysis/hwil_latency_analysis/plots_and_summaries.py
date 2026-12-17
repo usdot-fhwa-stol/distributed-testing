@@ -464,21 +464,21 @@ def plot_chain_per_message_timeline(
     sent = pd.to_datetime(table[f"t_{reference}"], unit="s")
 
     figure, axis = plt.subplots(figsize=(8, 6), facecolor=CHAIN_SURFACE)
-    axis.scatter(np.zeros(len(table)), sent, s=4, color=CHAIN_REFERENCE_COLOR,
+    axis.scatter(sent, np.zeros(len(table)), s=4, color=CHAIN_REFERENCE_COLOR,
                  linewidths=0, label=f"{labels[reference]} (0 ms reference)")
     for stage, label in downstream.items():
         reached = table[f"lat_{stage}_ms"].notna()
-        axis.scatter(table.loc[reached, f"lat_{stage}_ms"], sent[reached], s=4,
+        axis.scatter(sent[reached], table.loc[reached, f"lat_{stage}_ms"], s=4,
                      color=colors[stage], linewidths=0, label=f"{label} (n={int(reached.sum())})")
 
-    axis.set_xlim(*_chain_x_limits(table, downstream))
+    axis.set_ylim(*_chain_x_limits(table, downstream))
     padding = max((sent.max() - sent.min()) * 0.01, pd.Timedelta(seconds=1))
-    axis.set_ylim(sent.max() + padding, sent.min() - padding)  # earliest on top
-    axis.yaxis.set_major_formatter(mdates.DateFormatter("%H:%M:%S"))
+    axis.set_xlim(sent.max() + padding, sent.min() - padding)  # earliest on top
+    axis.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M:%S"))
     _chain_style(axis)
-    axis.grid(axis="y", visible=False)
-    axis.set_xlabel("Latency from reference send (ms)")
-    axis.set_ylabel(f"{labels[reference]} send time (UTC, {sent.min():%Y-%m-%d})")
+    axis.grid(axis="x", visible=False)
+    axis.set_ylabel("Latency from reference send (ms)")
+    axis.set_xlabel(f"{labels[reference]} send time (UTC, {sent.min():%Y-%m-%d})")
     axis.set_title(f"Per-message latency at each stage over time (n={len(table)})",
                    loc="left", color=CHAIN_TEXT)
     # Below the axes: dots span the whole plot area, so an inside legend would cover some
