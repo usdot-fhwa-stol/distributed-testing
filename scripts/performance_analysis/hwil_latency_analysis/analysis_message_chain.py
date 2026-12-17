@@ -23,6 +23,7 @@ from plots_and_summaries import (
     calculate_statistics,
     plot_chain_e2e_histogram,
     plot_chain_per_message,
+    plot_chain_per_message_timeline,
     plot_chain_stage_boxplot,
 )
 
@@ -496,6 +497,7 @@ def analyze_chain(
     plot_chain_e2e_histogram(table, output_dir, labels, chain.colors)
     plot_chain_stage_boxplot(table, output_dir, labels, chain.colors)
     plot_chain_per_message(table, output_dir, labels, chain.colors)
+    plot_chain_per_message_timeline(table, output_dir, labels, chain.colors)
 
     log_anomalies(table)
     for _, row in summary.iterrows():

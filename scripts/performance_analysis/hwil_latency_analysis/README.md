@@ -277,6 +277,7 @@ first copy, a warning is logged, and every copy is listed in `spdu_repeats.csv`.
 | `spdu_e2e_latency.png` | Histogram and boxplot of reference → last-stage latency |
 | `spdu_latency_by_stage.png` | Boxplot per stage |
 | `spdu_latency_per_message.png` | One row per message, one dot per stage, sorted by end-to-end latency |
+| `spdu_latency_per_message_timeline.png` | Same dots, with each message at its UTC send time on the y axis (first message on top) |
 
 Anomaly tags (`;`-separated):
 
