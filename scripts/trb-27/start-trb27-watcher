@@ -44,7 +44,7 @@ docker run --rm --name dt-carla \
     --network host \
     -e NVIDIA_DRIVER_CAPABILITIES=all \
     carlasim/carla:0.10.0 \
-    ./CarlaUnreal.sh -RenderOffScreen -quality-level=Low -nosound
+    ./CarlaUnreal.sh -RenderOffScreen -quality-level=Epic -nosound
 
 echo 'CARLA exited.'
 read -p 'Press Enter to close...'
