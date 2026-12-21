@@ -1,0 +1,88 @@
+#!/bin/bash
+# Start DT (core + CARLA), and a single camera, each in its own gnome-terminal tab:
+#   1. DT : runs 'dt start', asks interactive question
+#   2. Camera : waits until the dt-core + dt-carla containers are running, then dt exec's spawn_camera.py in it
+
+# Paths are relative to this script, so it can be symlinked onto the PATH:
+#   ln -s "$PWD/start-trb27-watcher" ~/.local/bin/start-trb27-watcher
+
+
+set -euo pipefail
+
+DT_CORE_CONTAINER="dt-core"
+DT_CARLA_CONTAINER="dt-carla"
+
+DT_POLL_S=2
+CARLA_STARTUP_DELAY_S=15
+CAMERA_DELAY_S=15
+
+DT_SITE_CONFIG="$HOME/.dt_site_config"
+
+CAMERA_SCRIPT="/home/dt_user/distributed-testing/scripts/carla_python_scripts/spawn_camera.py"
+CAMERA_ARGS="--ids 1"
+
+# Resolve the script directory (works with symlinks)
+SCRIPT_DIR="$(dirname) "$(readlink -f "$0")")"
+
+# Docker Compose file
+COMPOSE_FILE="~/distributed-testing/docker/docker-compose.yml"
+
+# spawn_camera.py connects to CARLA at $VUG_LOCAL_ADDRESS, which dt-core only sets in an interactive shell,
+# so read it from the DT site config here and pass it to dt exec
+CARLA_HOST="$(set +u; source "$DT_SITE_CONFIG" > /dev/null 2>&1; printf '%s' "${VUG_LOCAL_ADDRESS:-}")"
+if [[ -z "$CARLA_HOST" ]]; then
+    echo "ERROR: VUG_LOCAL_ADDRESS is not set by $DT_SITE_CONFIG (needed by spawn_camera.py)" >&2
+    exit 1
+fi
+
+echo "Starting CARLA..."
+
+gnome-terminal --tab --title="CARLA" -- bash -c "
+docker run --rm --name dt-carla \
+    --gpus all \
+    --privileged \
+    --network host \
+    -e NVIDIA_DRIVER_CAPABILITIES=all \
+    carlasim/carla:0.10.0 \
+    ./CarlaUnreal.sh -RenderOffScreen -quality-level=Low -nosound
+
+echo 'CARLA exited.'
+read -p 'Press Enter to close...'
+exec bash
+"
+
+echo "Starting DT..."
+gnome-terminal --tab --title="DT" -- bash -c "dt start; exec bash"
+
+echo "Starting camera spawner (waits for $DT_CORE_CONTAINER and $DT_CARLA_CONTAINER)..."
+
+gnome-terminal --tab --title="Camera" -- bash -c "
+echo 'Waiting for $DT_CORE_CONTAINER to be running...'
+
+until [[ \$(docker inspect -f '{{.State.Running}}' '$DT_CORE_CONTAINER' 2>/dev/null) == true ]]; do
+    sleep $DT_POLL_S
+done
+
+echo '$DT_CORE_CONTAINER is running.'
+
+echo 'Waiting for $DT_CARLA_CONTAINER to be running...'
+
+until [[ \$(docker inspect -f '{{.State.Running}}' '$DT_CARLA_CONTAINER' 2>/dev/null) == true ]]; do
+    sleep $DT_POLL_S
+done
+
+echo '$DT_CARLA_CONTAINER is running.'
+
+echo 'Waiting ${CAMERA_DELAY_S}s before launching cameras...'
+sleep $CAMERA_DELAY_S
+
+echo 'Launching camera spawner...'
+
+dt exec -it \
+    -e VUG_LOCAL_ADDRESS='$CARLA_HOST' \
+    --container '$DT_CORE_CONTAINER' \
+    --command 'python3 $CAMERA_SCRIPT $CAMERA_ARGS'
+
+exec bash"
+
+echo "Done. DT and the camera spawner are running in their own gnome-terminal tabs."

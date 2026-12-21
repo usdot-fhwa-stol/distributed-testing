@@ -33,6 +33,10 @@
       <WeatherState>ClearNoon</WeatherState>
     </simulation>
 
+    <simulation name="FHWA-2" type="CARLA">
+      <WeatherState>ClearNoon</WeatherState>
+    </simulation>
+
     <simulation name="FLIR-1" type="V2XHUB">
       <WeatherState>ClearNoon</WeatherState>
     </simulation>
