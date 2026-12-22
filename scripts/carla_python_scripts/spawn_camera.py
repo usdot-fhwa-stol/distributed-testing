@@ -10,7 +10,7 @@ from collections import deque
 ### CARLA Connection Defaults
 CARLA_HOST = os.getenv("VUG_LOCAL_ADDRESS")
 CARLA_PORT = 2000
-CARLA_TIMEOUT = 10.0
+CARLA_TIMEOUT = 30.0
 
 ### CARLA Camera Settings
 CAMERA_WIDTH = 1280
@@ -321,6 +321,14 @@ def parse_args():
         default=SHOW_FPS,
         help="show the FPS overlay on startup (toggle at runtime with F)",
     )
+    parser.add_argument(
+        "--ids",
+        type=int,
+        nargs="+",
+        default=None,
+        metavar="ID",
+        help="select camera configuration IDs (1-based); defaults to all cameras",
+    )
     return parser.parse_args()
 
 
@@ -338,14 +346,50 @@ def main():
             "CAMERA_CONFIGS is empty. Configure at least one camera."
         )
 
+    if args.ids is not None:
+        invalid_ids = [
+            camera_id for camera_id in args.ids
+            if camera_id < 1 or camera_id > len(CAMERA_CONFIGS)
+        ]
+        if invalid_ids:
+            raise ValueError(
+                f"Invalid camera ID(s): {invalid_ids}. "
+                f"Valid IDs are 1-{len(CAMERA_CONFIGS)}."
+            )
+
+        selected_ids = set(args.ids)
+        camera_configs = [
+            config for camera_id, config in enumerate(CAMERA_CONFIGS, start=1)
+            if camera_id in selected_ids
+        ]
+    else:
+        camera_configs = CAMERA_CONFIGS
+
     client = carla.Client(CARLA_HOST, CARLA_PORT)
     client.set_timeout(CARLA_TIMEOUT)
 
-    world = client.get_world()
+    world = None
+
+    for attempt in range(10):
+        try:
+            print(f"Connecting to CARLA ({attempt + 1}/10)...")
+
+            world = client.get_world()
+
+            print("Successfully connected to CARLA world!")
+            break
+
+        except RuntimeError as e:
+            print(f"CARLA connection failed: {e}")
+            time.sleep(5)
+
+    if world is None:
+        raise RuntimeError("Unable to retrieve CARLA world after 10 attempts.")
 
     print(f"Connected to CARLA at {CARLA_HOST}:{CARLA_PORT}")
     print(f"Map: {world.get_map().name}")
     print(f"Configured cameras: {len(CAMERA_CONFIGS)}")
+    print(f"Selected cameras: {len(camera_configs)}")
 
     # Prepare Camera Blueprint
     blueprint_library = world.get_blueprint_library()
@@ -363,10 +407,10 @@ def main():
     try:
         # Resolve every camera first: a vehicle POV camera may wait for its vehicle, and
         # already-spawned cameras would show frozen windows meanwhile
-        resolved = [resolve_camera_transform(world, config) for config in CAMERA_CONFIGS]
+        resolved = [resolve_camera_transform(world, config) for config in camera_configs]
 
         #Spawn Cameras
-        for config, (transform, parent) in zip(CAMERA_CONFIGS, resolved):
+        for config, (transform, parent) in zip(camera_configs, resolved):
             camera_name = config["name"]
 
             image_queue = queue.Queue(maxsize=IMAGE_QUEUE_SIZE)
