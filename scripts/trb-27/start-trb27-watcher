@@ -22,7 +22,7 @@ CAMERA_SCRIPT="/home/dt_user/distributed-testing/scripts/carla_python_scripts/sp
 CAMERA_ARGS="--ids 1"
 
 # Resolve the script directory (works with symlinks)
-SCRIPT_DIR="$(dirname) "$(readlink -f "$0")")"
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 
 # Docker Compose file
 COMPOSE_FILE="~/distributed-testing/docker/docker-compose.yml"
@@ -43,8 +43,10 @@ docker run --rm --name dt-carla \
     --privileged \
     --network host \
     -e NVIDIA_DRIVER_CAPABILITIES=all \
+    -v /usr/share/vulkan/icd.d/nvidia_icd.json:/usr/share/vulkan/icd.d/nvidia_icd.json:ro \
+    -v /usr/share/glvnd/egl_vendor.d/10_nvidia.json:/usr/share/glvnd/egl_vendor.d/10_nvidia.json:ro \
     carlasim/carla:0.10.0 \
-    ./CarlaUnreal.sh -RenderOffScreen -quality-level=Epic -nosound
+    ./CarlaUnreal.sh -RenderOffScreen -quality-level=Low -nosound
 
 echo 'CARLA exited.'
 read -p 'Press Enter to close...'
