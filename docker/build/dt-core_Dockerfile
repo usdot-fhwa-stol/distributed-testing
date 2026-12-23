@@ -155,6 +155,7 @@ RUN pip3 install --no-cache-dir --user --upgrade pip setuptools wheel && \
         pyshark \
         pynput \
         lxml \
+        opencv-python \
         traci
 
 # Install the CARLA API .whl
